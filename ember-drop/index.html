@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;600;700&family=Teko:wght@500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="styles.css?v=4" />
+  <link rel="stylesheet" href="styles.css?v=5" />
   <script type="importmap">
     {
       "imports": {
@@ -21,22 +21,41 @@
 <body>
   <div id="game-root">
     <canvas id="game-canvas"></canvas>
+
+    <!-- Damage / Zone / Scope Screen Effects -->
     <div id="damage-vignette" class="screen-fx hidden"></div>
     <div id="zone-vignette" class="screen-fx hidden"></div>
     <div id="heal-vignette" class="screen-fx hidden"></div>
-    <div id="sniper-scope" class="hidden"><div class="scope-ring"><div class="scope-line-h"></div><div class="scope-line-v"></div><div class="scope-dot"></div></div></div>
-    <div id="damage-numbers"></div>
-    <div id="kill-banner" class="hidden"><div class="kill-banner-badge">ELIMINATED</div><div id="kill-banner-target" class="kill-banner-target">BOT_NAME</div></div>
+    <div id="sniper-scope" class="hidden">
+      <div class="scope-ring">
+        <div class="scope-line-h"></div>
+        <div class="scope-line-v"></div>
+        <div class="scope-dot"></div>
+      </div>
+    </div>
 
+    <!-- Floating World Damage Numbers & Kill Banner -->
+    <div id="damage-numbers"></div>
+    <div id="kill-banner" class="hidden">
+      <div class="kill-banner-badge">ELIMINATED</div>
+      <div id="kill-banner-target" class="kill-banner-target">BOT_NAME</div>
+    </div>
+
+    <!-- LOBBY OVERLAY -->
     <div id="lobby-overlay" class="overlay">
       <div class="lobby-topbar">
         <div class="brand">
           <div class="brand-mark">ED</div>
-          <div><div class="brand-title">EMBER DROP</div><div class="brand-sub">BENGALURU · BATTLE ROYALE · 20 SURVIVORS</div></div>
+          <div>
+            <div class="brand-title">EMBER DROP</div>
+            <div class="brand-sub">BENGALURU · BATTLE ROYALE · 20 SURVIVORS</div>
+          </div>
         </div>
         <div class="lobby-badges">
           <div id="map-status-pill" class="pill pill-map">LOADING REAL MAP...</div>
+          <div id="human-status-pill" class="pill pill-map">HUMAN: LOADING...</div>
           <button id="btn-full-map" class="icon-btn" title="Open Full Bengaluru Map (TAB)">FULL MAP</button>
+          <button id="btn-lobby-cam" class="icon-btn" title="Switch Hero Human View / City Flyover">VIEW: HERO</button>
           <button id="btn-map-layer" class="icon-btn" title="Switch Satellite / Street Map">MAP: SAT</button>
           <div id="net-status-pill" class="pill pill-offline">READY</div>
           <button id="btn-mute-lobby" class="icon-btn" title="Toggle Sound">SFX: ON</button>
@@ -44,13 +63,16 @@
       </div>
 
       <div class="lobby-grid">
+        <!-- Left panel: Player identity & skin -->
         <div class="panel lobby-left">
           <label class="field-label" for="player-name">CALLSIGN</label>
           <input id="player-name" class="text-input" type="text" maxlength="16" placeholder="STRIKER" value="STRIKER" />
+
           <div class="field-label" style="margin-top:14px;">OUTFIT</div>
           <div id="skin-picker" class="skin-picker"></div>
+
           <div class="controls-mini">
-            <div><kbd>WASD</kbd> Move · <kbd>SPACE</kbd> Jump · <kbd>TAB</kbd> Full Map</div>
+            <div><kbd>WASD</kbd> Move &amp; Jump <kbd>SPACE</kbd></div>
             <div><kbd>MOUSE</kbd> Aim · <kbd>LMB</kbd> Fire · <kbd>RMB</kbd> ADS</div>
             <div><kbd>R</kbd> Reload · <kbd>G</kbd> Gloo Wall · <kbd>H</kbd> Heal</div>
             <div><kbd>C</kbd> Crouch · <kbd>SHIFT</kbd> Sprint · <kbd>1/2/3</kbd> Guns</div>
@@ -58,20 +80,37 @@
           </div>
         </div>
 
+        <!-- Center bottom CTA & Online Room -->
         <div class="lobby-center">
           <div class="hero-tagline">DROP. LOOT. GLOO. SURVIVE.</div>
-          <button id="btn-play-solo" class="btn-primary"><span>DROP IN</span><small>SOLO VS 19 BOTS</small></button>
+          <button id="btn-play-solo" class="btn-primary">
+            <span>DROP IN</span>
+            <small>SOLO VS 19 BOTS</small>
+          </button>
+
           <div class="online-box">
-            <div class="online-header"><span>ONLINE SQUAD ROOM (WEBRTC)</span><span class="online-hint">Share room code with friends</span></div>
+            <div class="online-header">
+              <span>ONLINE SQUAD ROOM (WEBRTC)</span>
+              <span class="online-hint">Share room code with friends</span>
+            </div>
             <div class="online-actions">
               <button id="btn-host-room" class="btn-secondary">HOST ROOM</button>
               <input id="room-code-input" class="text-input room-input" type="text" maxlength="6" placeholder="CODE" />
               <button id="btn-join-room" class="btn-secondary">JOIN</button>
             </div>
             <div id="room-panel" class="room-panel hidden">
-              <div class="room-code-row"><div><span class="muted">ROOM CODE:</span><strong id="room-code-display">-----</strong></div><button id="btn-copy-link" class="mini-btn">COPY LINK</button></div>
+              <div class="room-code-row">
+                <div>
+                  <span class="muted">ROOM CODE:</span>
+                  <strong id="room-code-display">-----</strong>
+                </div>
+                <button id="btn-copy-link" class="mini-btn">COPY LINK</button>
+              </div>
               <div id="room-roster" class="room-roster"></div>
-              <div class="room-buttons"><button id="btn-start-online" class="btn-primary btn-sm">START MATCH</button><button id="btn-leave-room" class="btn-ghost btn-sm">LEAVE</button></div>
+              <div class="room-buttons">
+                <button id="btn-start-online" class="btn-primary btn-sm">START MATCH</button>
+                <button id="btn-leave-room" class="btn-ghost btn-sm">LEAVE</button>
+              </div>
               <div id="room-message" class="room-msg"></div>
             </div>
           </div>
@@ -79,49 +118,177 @@
       </div>
     </div>
 
+    <!-- IN-GAME HUD -->
     <div id="hud" class="hidden">
-      <div class="minimap-wrap"><canvas id="minimap" width="168" height="168"></canvas><div id="poi-label" class="poi-label">VIDHANA SOUDHA</div></div>
-      <div class="hud-topcenter">
-        <div class="stat-chip stat-alive"><span class="chip-label">ALIVE</span><span id="hud-alive" class="chip-val">20</span></div>
-        <div class="stat-chip stat-kills"><span class="chip-label">KILLS</span><span id="hud-kills" class="chip-val">0</span></div>
-        <div class="stat-chip stat-zone" id="zone-chip"><span id="hud-zone-label" class="chip-label">ZONE 1</span><span id="hud-zone-timer" class="chip-val">0:45</span></div>
+      <!-- Top Left: Minimap -->
+      <div class="minimap-wrap">
+        <canvas id="minimap" width="168" height="168"></canvas>
+        <div id="poi-label" class="poi-label">CLOCKTOWER</div>
       </div>
-      <div class="hud-topright"><button id="btn-hud-pause" class="mini-btn" title="Pause">II</button><div id="kill-feed" class="kill-feed"></div></div>
-      <div id="crosshair"><div class="ch-bar ch-top"></div><div class="ch-bar ch-bottom"></div><div class="ch-bar ch-left"></div><div class="ch-bar ch-right"></div><div class="ch-dot"></div><div id="hit-marker" class="hit-marker hidden"><span></span><span></span><span></span><span></span></div></div>
-      <div id="plane-prompt" class="center-prompt hidden"><div class="prompt-big">PRESS <kbd>F</kbd> OR <kbd>SPACE</kbd> TO DROP</div><div id="plane-altitude" class="prompt-sub">ALT: 132m · OVER CUBBON PARK</div></div>
+
+      <!-- Top Center: Alive / Kills / Zone Timer -->
+      <div class="hud-topcenter">
+        <div class="stat-chip stat-alive">
+          <span class="chip-label">ALIVE</span>
+          <span id="hud-alive" class="chip-val">20</span>
+        </div>
+        <div class="stat-chip stat-kills">
+          <span class="chip-label">KILLS</span>
+          <span id="hud-kills" class="chip-val">0</span>
+        </div>
+        <div class="stat-chip stat-zone" id="zone-chip">
+          <span id="hud-zone-label" class="chip-label">ZONE 1</span>
+          <span id="hud-zone-timer" class="chip-val">0:45</span>
+        </div>
+      </div>
+
+      <!-- Top Right: Kill Feed & Menu -->
+      <div class="hud-topright">
+        <button id="btn-hud-pause" class="mini-btn" title="Pause">II</button>
+        <div id="kill-feed" class="kill-feed"></div>
+      </div>
+
+      <!-- Center: Crosshair & Hit Marker -->
+      <div id="crosshair">
+        <div class="ch-bar ch-top"></div>
+        <div class="ch-bar ch-bottom"></div>
+        <div class="ch-bar ch-left"></div>
+        <div class="ch-bar ch-right"></div>
+        <div class="ch-dot"></div>
+        <div id="hit-marker" class="hit-marker hidden">
+          <span></span><span></span><span></span><span></span>
+        </div>
+      </div>
+
+      <!-- Center Alerts: Plane drop / Loot prompt / Reload / Zone warning -->
+      <div id="plane-prompt" class="center-prompt hidden">
+        <div class="prompt-big">PRESS <kbd>F</kbd> OR <kbd>SPACE</kbd> TO DROP</div>
+        <div id="plane-altitude" class="prompt-sub">ALT: 92m · OVER CLOCKTOWER</div>
+      </div>
       <div id="loot-prompt" class="loot-prompt hidden"></div>
       <div id="zone-alert" class="zone-alert hidden">OUTSIDE SAFE ZONE — MOVE IN!</div>
-      <div id="action-progress" class="action-progress hidden"><div id="action-progress-label">RELOADING...</div><div class="progress-track"><div id="action-progress-fill"></div></div></div>
+      <div id="action-progress" class="action-progress hidden">
+        <div id="action-progress-label">RELOADING...</div>
+        <div class="progress-track"><div id="action-progress-fill"></div></div>
+      </div>
+
+      <!-- Bottom Left: Utility (Medkit, Gloo Wall, Armor) -->
       <div class="hud-bottomleft">
-        <button id="btn-util-heal" class="util-slot" title="Use Medkit (H)"><span class="util-key">H</span><span class="util-icon">+</span><span id="hud-medkits" class="util-count">2</span></button>
-        <button id="btn-util-gloo" class="util-slot util-gloo" title="Deploy Gloo Wall (G)"><span class="util-key">G</span><span class="util-icon">▣</span><span id="hud-gloo" class="util-count">3</span></button>
-        <div class="armor-badges"><div id="hud-helmet" class="armor-pill">H0</div><div id="hud-vest" class="armor-pill">V0</div></div>
+        <button id="btn-util-heal" class="util-slot" title="Use Medkit (H)">
+          <span class="util-key">H</span>
+          <span class="util-icon">+</span>
+          <span id="hud-medkits" class="util-count">2</span>
+        </button>
+        <button id="btn-util-gloo" class="util-slot util-gloo" title="Deploy Gloo Wall (G)">
+          <span class="util-key">G</span>
+          <span class="util-icon">▣</span>
+          <span id="hud-gloo" class="util-count">3</span>
+        </button>
+        <div class="armor-badges">
+          <div id="hud-helmet" class="armor-pill">H0</div>
+          <div id="hud-vest" class="armor-pill">V0</div>
+        </div>
       </div>
+
+      <!-- Bottom Center: Health & Shield -->
       <div class="hud-bottomcenter">
-        <div class="bar-row"><span class="bar-tag">SHIELD</span><div class="bar-track bar-armor"><div id="hud-armor-fill" class="bar-fill" style="width:0%"></div></div><span id="hud-armor-num" class="bar-num">0</span></div>
-        <div class="bar-row"><span class="bar-tag">HP</span><div class="bar-track bar-hp"><div id="hud-hp-fill" class="bar-fill" style="width:100%"></div></div><span id="hud-hp-num" class="bar-num">200</span></div>
+        <div class="bar-row">
+          <span class="bar-tag">SHIELD</span>
+          <div class="bar-track bar-armor">
+            <div id="hud-armor-fill" class="bar-fill" style="width:0%"></div>
+          </div>
+          <span id="hud-armor-num" class="bar-num">0</span>
+        </div>
+        <div class="bar-row">
+          <span class="bar-tag">HP</span>
+          <div class="bar-track bar-hp">
+            <div id="hud-hp-fill" class="bar-fill" style="width:100%"></div>
+          </div>
+          <span id="hud-hp-num" class="bar-num">200</span>
+        </div>
       </div>
-      <div class="hud-bottomright"><div id="weapon-slots" class="weapon-slots"></div><div class="ammo-readout"><span id="hud-ammo-mag">30</span><span class="ammo-sep">/</span><span id="hud-ammo-reserve">90</span></div></div>
+
+      <!-- Bottom Right: Weapon Slots -->
+      <div class="hud-bottomright">
+        <div id="weapon-slots" class="weapon-slots"></div>
+        <div class="ammo-readout">
+          <span id="hud-ammo-mag">30</span>
+          <span class="ammo-sep">/</span>
+          <span id="hud-ammo-reserve">90</span>
+        </div>
+      </div>
+
+      <!-- Touch Controls (Mobile / Tablet) -->
       <div id="touch-controls" class="hidden">
-        <div id="touch-move-zone" class="touch-joystick"><div id="touch-move-knob" class="touch-knob"></div></div>
+        <div id="touch-move-zone" class="touch-joystick">
+          <div id="touch-move-knob" class="touch-knob"></div>
+        </div>
         <div id="touch-aim-zone" class="touch-aim-zone"></div>
         <div class="touch-buttons">
-          <button id="tbtn-fire" class="tbtn tbtn-fire">FIRE</button><button id="tbtn-ads" class="tbtn tbtn-ads">ADS</button>
-          <button id="tbtn-jump" class="tbtn tbtn-jump">JUMP</button><button id="tbtn-crouch" class="tbtn tbtn-crouch">DUCK</button>
-          <button id="tbtn-reload" class="tbtn tbtn-reload">R</button><button id="tbtn-gloo" class="tbtn tbtn-gloo">GLOO</button>
-          <button id="tbtn-heal" class="tbtn tbtn-heal">HEAL</button><button id="tbtn-drop" class="tbtn tbtn-drop hidden">DROP</button>
+          <button id="tbtn-fire" class="tbtn tbtn-fire">FIRE</button>
+          <button id="tbtn-ads" class="tbtn tbtn-ads">ADS</button>
+          <button id="tbtn-jump" class="tbtn tbtn-jump">JUMP</button>
+          <button id="tbtn-crouch" class="tbtn tbtn-crouch">DUCK</button>
+          <button id="tbtn-reload" class="tbtn tbtn-reload">R</button>
+          <button id="tbtn-gloo" class="tbtn tbtn-gloo">GLOO</button>
+          <button id="tbtn-heal" class="tbtn tbtn-heal">HEAL</button>
+          <button id="tbtn-drop" class="tbtn tbtn-drop hidden">DROP</button>
         </div>
       </div>
     </div>
 
-    <div id="pause-overlay" class="overlay hidden"><div class="modal-card"><div class="modal-title">PAUSED</div><p class="muted">Click Resume to lock cursor and return to battle.</p><div class="modal-actions"><button id="btn-resume" class="btn-primary btn-sm">RESUME</button><button id="btn-pause-mute" class="btn-secondary btn-sm">SFX: ON</button><button id="btn-quit-match" class="btn-ghost btn-sm">LEAVE MATCH</button></div></div></div>
-    <div id="result-overlay" class="overlay hidden"><div class="modal-card result-card"><div id="result-banner" class="result-banner">BOOYAH!</div><div id="result-rank" class="result-rank">#1 OF 20</div><div id="result-killer" class="result-killer"></div><div class="result-stats"><div class="rstat"><span class="rstat-val" id="res-kills">0</span><span class="rstat-lbl">KILLS</span></div><div class="rstat"><span class="rstat-val" id="res-headshots">0</span><span class="rstat-lbl">HEADSHOTS</span></div><div class="rstat"><span class="rstat-val" id="res-damage">0</span><span class="rstat-lbl">DAMAGE</span></div><div class="rstat"><span class="rstat-val" id="res-time">0:00</span><span class="rstat-lbl">SURVIVED</span></div></div><div class="modal-actions"><button id="btn-play-again" class="btn-primary btn-sm">PLAY AGAIN</button><button id="btn-back-lobby" class="btn-secondary btn-sm">LOBBY</button></div></div></div>
+    <!-- PAUSE / POINTER LOCK OVERLAY -->
+    <div id="pause-overlay" class="overlay hidden">
+      <div class="modal-card">
+        <div class="modal-title">PAUSED</div>
+        <p class="muted">Click Resume to lock cursor and return to battle.</p>
+        <div class="modal-actions">
+          <button id="btn-resume" class="btn-primary btn-sm">RESUME</button>
+          <button id="btn-pause-mute" class="btn-secondary btn-sm">SFX: ON</button>
+          <button id="btn-quit-match" class="btn-ghost btn-sm">LEAVE MATCH</button>
+        </div>
+      </div>
+    </div>
 
+    <!-- RESULT OVERLAY (BOOYAH / ELIMINATED) -->
+    <div id="result-overlay" class="overlay hidden">
+      <div class="modal-card result-card">
+        <div id="result-banner" class="result-banner">BOOYAH!</div>
+        <div id="result-rank" class="result-rank">#1 OF 20</div>
+        <div id="result-killer" class="result-killer"></div>
+        <div class="result-stats">
+          <div class="rstat">
+            <span class="rstat-val" id="res-kills">0</span>
+            <span class="rstat-lbl">KILLS</span>
+          </div>
+          <div class="rstat">
+            <span class="rstat-val" id="res-headshots">0</span>
+            <span class="rstat-lbl">HEADSHOTS</span>
+          </div>
+          <div class="rstat">
+            <span class="rstat-val" id="res-damage">0</span>
+            <span class="rstat-lbl">DAMAGE</span>
+          </div>
+          <div class="rstat">
+            <span class="rstat-val" id="res-time">0:00</span>
+            <span class="rstat-lbl">SURVIVED</span>
+          </div>
+        </div>
+        <div class="modal-actions">
+          <button id="btn-play-again" class="btn-primary btn-sm">PLAY AGAIN</button>
+          <button id="btn-back-lobby" class="btn-secondary btn-sm">LOBBY</button>
+        </div>
+      </div>
+    </div>
+    <!-- FULL-SCREEN BENGALURU MAP OVERLAY (TAB) -->
     <div id="full-map-overlay" class="overlay hidden" style="align-items:center;justify-content:center;background:rgba(6,10,16,0.78);backdrop-filter:blur(6px);">
       <div class="modal-card" style="width:min(680px,94vw);padding:16px;">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
           <div style="font-family:var(--font-display);font-size:30px;color:var(--amber-hot);letter-spacing:2px;">CENTRAL BENGALURU MAP</div>
-          <div style="display:flex;gap:8px;"><button id="btn-full-map-layer" class="mini-btn">MAP: SAT</button><button id="btn-close-full-map" class="mini-btn">CLOSE (TAB)</button></div>
+          <div style="display:flex;gap:8px;">
+            <button id="btn-full-map-layer" class="mini-btn">MAP: SAT</button>
+            <button id="btn-close-full-map" class="mini-btn">CLOSE (TAB)</button>
+          </div>
         </div>
         <canvas id="full-map-canvas" width="640" height="640" style="width:100%;max-height:70vh;object-fit:contain;border-radius:6px;border:1px solid rgba(255,191,63,0.45);"></canvas>
       </div>
@@ -129,6 +296,7 @@
 
     <div id="map-attribution" class="map-attribution">Imagery © Esri · Map data © OpenStreetMap · Central Bengaluru 12.976°N, 77.598°E</div>
   </div>
-  <script type="module" src="js/game.js?v=4"></script>
+
+  <script type="module" src="js/game.js?v=5"></script>
 </body>
 </html>
