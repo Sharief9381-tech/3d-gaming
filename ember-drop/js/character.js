@@ -119,7 +119,8 @@ function attachRealSoldierModel(root, skinId) {
   u.activeAnim = 'idle';
 
   // Position weapon naturally near right hip/chest ready stance
-  u.weaponMount.position.set(0.26, 1.16, -0.36);
+  u.weaponMount.position.set(0.32, 1.18, -0.44);
+  u.weaponMount.scale.setScalar(1.18);
 }
 
 function createWeaponMesh(weaponId = 'ar') {
@@ -254,7 +255,8 @@ export function createCharacterMesh(skinId = 'urban', showHpBar = false) {
 
   // Weapon mount
   const weaponMount = new THREE.Group();
-  weaponMount.position.set(0.26, 1.12, -0.44);
+  weaponMount.position.set(0.32, 1.18, -0.44);
+  weaponMount.scale.setScalar(1.18);
   const gunMesh = createWeaponMesh('ar');
   weaponMount.add(gunMesh);
 

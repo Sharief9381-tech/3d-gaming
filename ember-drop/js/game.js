@@ -10,8 +10,8 @@ import { sound } from './audio.js';
 import {
   createCharacterMesh, setCharacterSkin, setCharacterWeapon,
   animateCharacter, triggerHitFlash, preloadRealSoldier,
-} from './character.js';
-import { World, getTerrainHeight, getNearestPOI } from './world.js';
+} from './character.js?v=6';
+import { World, getTerrainHeight, getNearestPOI } from './world.js?v=6';
 import { NetManager } from './net.js';
 
 const $ = (id) => document.getElementById(id);
@@ -113,7 +113,7 @@ class EmberDropGame {
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.05;
+    this.renderer.toneMappingExposure = 1.08;
 
     this.scene = new THREE.Scene();
     // True PBR metallic & glass reflections across skyscrapers, vehicles, metro & weapons
@@ -121,7 +121,7 @@ class EmberDropGame {
     this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
     pmrem.dispose();
 
-    this.camera = new THREE.PerspectiveCamera(64, window.innerWidth / window.innerHeight, 0.2, 920);
+    this.camera = new THREE.PerspectiveCamera(64, window.innerWidth / window.innerHeight, 0.2, 2400);
     this.world = new World(this.scene, (status) => {
       if (ui.mapStatus) ui.mapStatus.textContent = status;
     });
