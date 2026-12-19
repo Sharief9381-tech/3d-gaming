@@ -1,0 +1,9 @@
+.DS_Store
+Thumbs.db
+desktop.ini
+*.log
+.vscode/
+.idea/
+node_modules/
+ember-drop/auto-push.ps1
+ember-drop/start-auto-push.bat
