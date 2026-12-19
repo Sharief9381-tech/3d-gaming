@@ -52,6 +52,8 @@
           </div>
         </div>
         <div class="lobby-badges">
+          <div id="map-status-pill" class="pill pill-map">LOADING REAL MAP...</div>
+          <button id="btn-map-layer" class="icon-btn" title="Switch Satellite / Street Map">MAP: SAT</button>
           <div id="net-status-pill" class="pill pill-offline">READY</div>
           <button id="btn-mute-lobby" class="icon-btn" title="Toggle Sound">SFX: ON</button>
         </div>
@@ -118,7 +120,7 @@
       <!-- Top Left: Minimap -->
       <div class="minimap-wrap">
         <canvas id="minimap" width="168" height="168"></canvas>
-        <div id="poi-label" class="poi-label">CLOCKTOWER</div>
+        <div id="poi-label" class="poi-label">VIDHANA SOUDHA</div>
       </div>
 
       <!-- Top Center: Alive / Kills / Zone Timer -->
@@ -158,7 +160,7 @@
       <!-- Center Alerts: Plane drop / Loot prompt / Reload / Zone warning -->
       <div id="plane-prompt" class="center-prompt hidden">
         <div class="prompt-big">PRESS <kbd>F</kbd> OR <kbd>SPACE</kbd> TO DROP</div>
-        <div id="plane-altitude" class="prompt-sub">ALT: 92m · OVER CLOCKTOWER</div>
+        <div id="plane-altitude" class="prompt-sub">ALT: 132m · OVER CUBBON PARK</div>
       </div>
       <div id="loot-prompt" class="loot-prompt hidden"></div>
       <div id="zone-alert" class="zone-alert hidden">OUTSIDE SAFE ZONE — MOVE IN!</div>
@@ -275,6 +277,8 @@
         </div>
       </div>
     </div>
+
+    <div id="map-attribution" class="map-attribution">Imagery © Esri · Map data © OpenStreetMap · Central Bengaluru 12.976°N, 77.598°E</div>
   </div>
 
   <script type="module" src="js/game.js"></script>
