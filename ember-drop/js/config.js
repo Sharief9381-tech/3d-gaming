@@ -1,4 +1,6 @@
-export const WORLD_SIZE = 280;
+import { latLonToWorld } from './geo.js';
+
+export const WORLD_SIZE = 780;
 export const HALF_WORLD = WORLD_SIZE / 2;
 export const MAX_PLAYERS = 20;
 export const PLAYER_MAX_HP = 200;
@@ -7,9 +9,7 @@ export const PLAYER_RADIUS = 0.55;
 export const PLAYER_HEIGHT = 1.82;
 export const CROUCH_HEIGHT = 1.24;
 export const GRAVITY = 26;
-export const WATER_LEVEL = -0.35;
-
-export const ULSOOR_LAKE = { cx: 66, cz: -66, rx: 38, rz: 28 };
+export const WATER_LEVEL = -0.5;
 
 export const SKINS = [
   { id: 'urban', name: 'Urban Ops', primary: '#3d4552', secondary: '#1c2026', accent: '#d97706', visor: '#0a0f18' },
@@ -36,7 +36,7 @@ export const WEAPONS = {
     reloadTime: 1.25,
     spread: 0.02,
     adsSpread: 0.009,
-    range: 75,
+    range: 90,
     pellets: 1,
     auto: true,
     recoil: 0.007,
@@ -56,7 +56,7 @@ export const WEAPONS = {
     reloadTime: 1.55,
     spread: 0.032,
     adsSpread: 0.014,
-    range: 68,
+    range: 80,
     pellets: 1,
     auto: true,
     recoil: 0.006,
@@ -76,7 +76,7 @@ export const WEAPONS = {
     reloadTime: 1.85,
     spread: 0.021,
     adsSpread: 0.006,
-    range: 140,
+    range: 170,
     pellets: 1,
     auto: true,
     recoil: 0.01,
@@ -96,7 +96,7 @@ export const WEAPONS = {
     reloadTime: 2.0,
     spread: 0.072,
     adsSpread: 0.048,
-    range: 36,
+    range: 42,
     pellets: 7,
     auto: false,
     recoil: 0.036,
@@ -116,33 +116,38 @@ export const WEAPONS = {
     reloadTime: 2.35,
     spread: 0.038,
     adsSpread: 0.001,
-    range: 240,
+    range: 320,
     pellets: 1,
     auto: false,
     recoil: 0.042,
-    adsFov: 17,
+    adsFov: 16,
     scoped: true,
     color: 0x3b4938,
   },
 };
 
-// Iconic Real-World Bengaluru POIs in true geographic orientation
-export const POIS = [
-  { name: 'VIDHANA SOUDHA', x: 0, z: -48, radius: 34 },
-  { name: 'CUBBON PARK', x: 0, z: 8, radius: 30 },
-  { name: 'MG ROAD', x: 64, z: 6, radius: 26 },
-  { name: 'UB CITY', x: -56, z: 42, radius: 26 },
-  { name: 'ULSOOR LAKE', x: 66, z: -66, radius: 34 },
-  { name: 'ELECTRONIC CITY', x: 62, z: 72, radius: 28 },
-  { name: 'KR MARKET', x: -64, z: -36, radius: 28 },
+// EXACT REAL-WORLD GPS COORDINATES of Central Bengaluru landmarks!
+export const LANDMARKS = [
+  { id: 'vidhana', name: 'VIDHANA SOUDHA', lat: 12.9796, lon: 77.5906, radius: 58 },
+  { id: 'highcourt', name: 'HIGH COURT', lat: 12.9779, lon: 77.5926, radius: 42 },
+  { id: 'chinnaswamy', name: 'CHINNASWAMY STADIUM', lat: 12.9788, lon: 77.5996, radius: 56 },
+  { id: 'cubbon', name: 'CUBBON PARK', lat: 12.9764, lon: 77.5929, radius: 58 },
+  { id: 'ubcity', name: 'UB CITY', lat: 12.9718, lon: 77.5958, radius: 46 },
+  { id: 'mgmetro', name: 'MG ROAD METRO', lat: 12.9755, lon: 77.6068, radius: 44 },
+  { id: 'brigade', name: 'BRIGADE ROAD', lat: 12.9733, lon: 77.6066, radius: 42 },
 ];
 
+export const POIS = LANDMARKS.map((lm) => {
+  const p = latLonToWorld(lm.lat, lm.lon);
+  return { ...lm, x: p.x, z: p.z };
+});
+
 export const ZONE_PHASES = [
-  { wait: 30, shrink: 24, targetRadius: 96, dps: 2 },
-  { wait: 22, shrink: 22, targetRadius: 62, dps: 5 },
-  { wait: 18, shrink: 20, targetRadius: 34, dps: 9 },
-  { wait: 14, shrink: 16, targetRadius: 14, dps: 15 },
-  { wait: 10, shrink: 14, targetRadius: 0, dps: 26 },
+  { wait: 32, shrink: 28, targetRadius: 245, dps: 2 },
+  { wait: 24, shrink: 26, targetRadius: 150, dps: 5 },
+  { wait: 20, shrink: 24, targetRadius: 82, dps: 9 },
+  { wait: 16, shrink: 20, targetRadius: 34, dps: 15 },
+  { wait: 12, shrink: 18, targetRadius: 0, dps: 26 },
 ];
 
 export const BOT_NAMES = [
