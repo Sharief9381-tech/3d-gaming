@@ -11,7 +11,7 @@ import {
   createCharacterMesh, setCharacterSkin, setCharacterWeapon,
   animateCharacter, triggerHitFlash, preloadRealSoldier,
 } from './character.js?v=6';
-import { World, getTerrainHeight, getNearestPOI } from './world.js?v=6';
+import { World, getTerrainHeight, getNearestPOI } from './world.js?v=8';
 import { NetManager } from './net.js';
 
 const $ = (id) => document.getElementById(id);
@@ -1732,8 +1732,13 @@ class EmberDropGame {
 
     if (this.state === 'PLANE') {
       const p = this.world.planeGroup.position;
-      this.camera.position.set(p.x - Math.sin(this.yaw) * 24, p.y + 16, p.z - Math.cos(this.yaw) * 24);
-      this.camera.lookAt(p.x, p.y - 6, p.z);
+      // Trail BEHIND and ABOVE the plane looking forward over Bengaluru (nose faces -sin/-cos)!
+      const fx = -Math.sin(this.yaw);
+      const fz = -Math.cos(this.yaw);
+      this.camera.position.set(p.x - fx * 42, p.y + 20, p.z - fz * 42);
+      this.camera.lookAt(p.x + fx * 30, p.y - 14, p.z + fz * 30);
+      this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, 60, Math.min(1, dt * 6));
+      this.camera.updateProjectionMatrix();
       return;
     }
 

@@ -105,7 +105,7 @@ export class World {
 
   buildSkyAndLights() {
     this.scene.background = new THREE.Color(0x9fc7e4);
-    this.scene.fog = new THREE.FogExp2(0xcbdbe8, 0.00115);
+    this.scene.fog = new THREE.FogExp2(0xcbdbe8, 0.00142);
 
     // Oversized smooth sky dome (well inside camera.far = 2400 so zero clipping polygons!)
     const skyDome = new THREE.Mesh(
@@ -152,10 +152,10 @@ export class World {
   }
 
   buildBaseGround() {
-    // Wide surrounding base plane below tiles so horizon never shows void
+    // Wide surrounding base plane matching Bengaluru urban tone so horizon blends seamlessly
     const base = new THREE.Mesh(
-      new THREE.PlaneGeometry(1800, 1800),
-      new THREE.MeshStandardMaterial({ color: 0x3a473a, roughness: 0.98 })
+      new THREE.PlaneGeometry(2400, 2400),
+      new THREE.MeshStandardMaterial({ color: 0x6f776a, roughness: 0.98 })
     );
     base.rotation.x = -Math.PI / 2;
     base.position.y = -0.06;
@@ -352,7 +352,12 @@ export class World {
     const matCream = new THREE.MeshStandardMaterial({ map: this.tex.facadeCream, bumpMap: this.tex.facadeBump, bumpScale: 0.08, roughness: 0.82 });
     const matTerra = new THREE.MeshStandardMaterial({ map: this.tex.facadeTerracotta, bumpMap: this.tex.facadeBump, bumpScale: 0.08, roughness: 0.84 });
     const matMustard = new THREE.MeshStandardMaterial({ map: this.tex.facadeMustard, bumpMap: this.tex.facadeBump, bumpScale: 0.08, roughness: 0.82 });
-    const matRoof = new THREE.MeshStandardMaterial({ color: 0x9ca3af, roughness: 0.88 });
+    const matRoofs = [
+      new THREE.MeshStandardMaterial({ color: 0x6b7280, roughness: 0.9 }),
+      new THREE.MeshStandardMaterial({ color: 0x827d75, roughness: 0.92 }),
+      new THREE.MeshStandardMaterial({ color: 0x4b5563, roughness: 0.88 }),
+      new THREE.MeshStandardMaterial({ color: 0x7c5345, roughness: 0.9 }),
+    ];
     const matTank = new THREE.MeshStandardMaterial({ color: 0x374151, roughness: 0.65, metalness: 0.2 });
 
     const facadeMats = [matModern, matCream, matTerra, matMustard, matGlass];
@@ -394,7 +399,8 @@ export class World {
       const mat = (h > 21) ? matGlass : facadeMats[Math.floor(rand() * facadeMats.length)];
       this.addSolidBox(x, 0, z, w, h, d, mat);
       // Rooftop parapet trim + realistic water tank / HVAC box
-      this.addSolidBox(x, h, z, w + 0.5, 0.55, d + 0.5, matRoof, { noCollide: true, castShadow: false });
+      const rMat = matRoofs[Math.floor(rand() * matRoofs.length)];
+      this.addSolidBox(x, h, z, w + 0.5, 0.55, d + 0.5, rMat, { noCollide: true, castShadow: false });
       if (rand() > 0.35) {
         const tw = 2.4 + rand() * 3.0;
         const td = 2.4 + rand() * 3.0;
@@ -1158,19 +1164,65 @@ export class World {
 
   buildDropPlane() {
     const g = new THREE.Group();
-    const hullMat = new THREE.MeshStandardMaterial({ color: 0x3b4856, roughness: 0.35, metalness: 0.65 });
-    const stripeMat = new THREE.MeshStandardMaterial({ color: 0xd97706, roughness: 0.35 });
-    const body = new THREE.Mesh(new THREE.BoxGeometry(5.2, 4.0, 22), hullMat);
-    const nose = new THREE.Mesh(new THREE.ConeGeometry(2.6, 5.2, 10), stripeMat);
+    const hullMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.34, metalness: 0.68 });
+    const bellyMat = new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.4, metalness: 0.55 });
+    const accentMat = new THREE.MeshStandardMaterial({ color: 0xd97706, roughness: 0.38, metalness: 0.35 });
+    const glassMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.08, metalness: 0.95 });
+    const propMat = new THREE.MeshBasicMaterial({ color: 0xe2e8f0, transparent: true, opacity: 0.58 });
+
+    // Rounded C-130 cylindrical fuselage aligned along Z (nose points -Z)
+    const fuselage = new THREE.Mesh(new THREE.CylinderGeometry(2.3, 2.3, 22, 16), hullMat);
+    fuselage.rotation.x = Math.PI / 2;
+    const nose = new THREE.Mesh(new THREE.SphereGeometry(2.3, 16, 12, 0, Math.PI * 2, 0, Math.PI * 0.5), bellyMat);
     nose.rotation.x = -Math.PI / 2;
-    nose.position.z = -13.6;
-    const wings = new THREE.Mesh(new THREE.BoxGeometry(36, 0.6, 5.4), hullMat);
-    wings.position.set(0, 0.5, -1.5);
-    const tail = new THREE.Mesh(new THREE.BoxGeometry(12, 0.45, 3.2), stripeMat);
-    tail.position.set(0, 1.1, 10);
-    const fin = new THREE.Mesh(new THREE.BoxGeometry(0.5, 5.0, 3.4), stripeMat);
-    fin.position.set(0, 3.0, 9.6);
-    g.add(body, nose, wings, tail, fin);
+    nose.scale.set(1, 1.55, 0.92);
+    nose.position.set(0, -0.1, -11);
+    const cockpit = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.95, 1.8), glassMat);
+    cockpit.position.set(0, 1.15, -11.4);
+    cockpit.rotation.x = 0.25;
+
+    // Tapered tail boom & ramp
+    const tailCone = new THREE.Mesh(new THREE.CylinderGeometry(0.95, 2.3, 8.5, 14), hullMat);
+    tailCone.rotation.x = Math.PI / 2;
+    tailCone.position.set(0, 0.4, 15.2);
+    const stripe = new THREE.Mesh(new THREE.CylinderGeometry(2.34, 2.34, 2.6, 16), accentMat);
+    stripe.rotation.x = Math.PI / 2;
+    stripe.position.set(0, 0, 6);
+
+    // High-mounted swept wings
+    const wing = new THREE.Mesh(new THREE.BoxGeometry(36, 0.55, 4.6), bellyMat);
+    wing.position.set(0, 1.85, -1.2);
+    const hStab = new THREE.Mesh(new THREE.BoxGeometry(13.5, 0.42, 2.8), hullMat);
+    hStab.position.set(0, 1.2, 17.6);
+    const vFin = new THREE.Mesh(new THREE.BoxGeometry(0.45, 6.2, 3.8), accentMat);
+    vFin.position.set(0, 4.2, 17.2);
+
+    // 4 Turboprop engine nacelles + spinning propeller discs
+    this.planeProps = [];
+    for (const ex of [-11.5, -5.8, 5.8, 11.5]) {
+      const nac = new THREE.Mesh(new THREE.CylinderGeometry(0.58, 0.52, 3.4, 10), hullMat);
+      nac.rotation.x = Math.PI / 2;
+      nac.position.set(ex, 1.4, -2.2);
+      const disc = new THREE.Mesh(new THREE.BoxGeometry(2.9, 0.16, 0.1), propMat);
+      disc.position.set(ex, 1.4, -4.05);
+      const disc2 = disc.clone();
+      disc2.rotation.z = Math.PI / 2;
+      const hub = new THREE.Group();
+      hub.position.copy(disc.position);
+      disc.position.set(0, 0, 0);
+      disc2.position.set(0, 0, 0);
+      hub.add(disc, disc2);
+      this.planeProps.push(hub);
+      g.add(nac, hub);
+    }
+
+    // Port (red) / Starboard (green) wingtip nav lights
+    const navL = new THREE.Mesh(new THREE.SphereGeometry(0.32, 8, 8), new THREE.MeshBasicMaterial({ color: 0xff3b30 }));
+    navL.position.set(-18.1, 1.85, -1.2);
+    const navR = new THREE.Mesh(new THREE.SphereGeometry(0.32, 8, 8), new THREE.MeshBasicMaterial({ color: 0x22c55e }));
+    navR.position.set(18.1, 1.85, -1.2);
+
+    g.add(fuselage, nose, cockpit, tailCone, stripe, wing, hStab, vFin, navL, navR);
     g.visible = false;
     this.planeGroup = g;
     this.scene.add(g);
@@ -1250,6 +1302,9 @@ export class World {
     if (this.metroTrain) {
       const mg = this.poiById('mgmetro');
       this.metroTrain.position.x = mg.x - 40 + Math.sin(time * 0.22) * 52;
+    }
+    if (this.planeProps) {
+      for (const p of this.planeProps) p.rotation.z += dt * 32;
     }
     if (this.flagMesh) {
       this.flagMesh.rotation.y = Math.sin(time * 2.2) * 0.2;
