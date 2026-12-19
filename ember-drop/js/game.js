@@ -4,7 +4,7 @@ import {
   SKINS, WEAPONS, POIS, ZONE_PHASES, BOT_NAMES, MAX_PLAYERS,
   PLAYER_MAX_HP, PLAYER_MAX_ARMOR, PLAYER_RADIUS, PLAYER_HEIGHT,
   CROUCH_HEIGHT, GRAVITY, HALF_WORLD,
-} from './config.js';
+} from './config.js?v=7';
 import { latLonToWorld } from './geo.js';
 import { sound } from './audio.js';
 import {
@@ -621,8 +621,9 @@ class EmberDropGame {
       vel: new THREE.Vector3(),
       yaw: Math.random() * Math.PI * 2,
       targetYaw: 0,
-      hp: PLAYER_MAX_HP,
-      armor: isBot ? 25 : 0,
+      hp: isBot ? 100 : PLAYER_MAX_HP,
+      maxHp: isBot ? 100 : PLAYER_MAX_HP,
+      armor: 0,
       helmetLv: 0,
       vestLv: 0,
       alive: true,
@@ -630,10 +631,10 @@ class EmberDropGame {
       dropping: false,
       crouch: false,
       grounded: false,
-      slots: [isBot ? starterAR : null, null, starterPistol],
-      activeSlot: isBot ? 0 : 2,
-      medkits: 2,
-      gloo: 3,
+      slots: [starterAR, null, starterPistol],
+      activeSlot: 0,
+      medkits: isBot ? 0 : 2,
+      gloo: isBot ? 1 : 3,
       fireCd: 0,
       reloadTimer: 0,
       reloadTotal: 0,
@@ -1014,7 +1015,7 @@ class EmberDropGame {
     for (const a of this.actors.values()) {
       if (!a.alive || a.inPlane || a.id === ignoreId) continue;
       const headY = a.pos.y + (a.crouch ? 1.05 : 1.52);
-      const headR = 0.32;
+      const headR = 0.38;
 
       // Head sphere
       const hx = a.pos.x - origin.x;
@@ -1049,7 +1050,7 @@ class EmberDropGame {
           const py = origin.y + dir.y * t;
           const pz = origin.z + dir.z * t;
           const distXZ = Math.hypot(px - a.pos.x, pz - a.pos.z);
-          if (distXZ <= 0.56 && py >= bodyBot && py <= bodyTop) {
+          if (distXZ <= 0.62 && py >= bodyBot && py <= bodyTop + 0.1) {
             if (!best || t < best.dist) {
               best = { actor: a, dist: t, headshot: false, point: new THREE.Vector3(px, py, pz) };
             }
@@ -1604,10 +1605,10 @@ class EmberDropGame {
         }
       }
 
-      // Bot heals if hurt & safe
-      if (bot.hp < 85 && bot.medkits > 0 && (!target || bot.pos.distanceTo(target.pos) > 35)) {
+      // Bot heals rarely if very low & safe (no instant full-HP tanking!)
+      if (bot.hp < 40 && bot.medkits > 0 && (!target || bot.pos.distanceTo(target.pos) > 40)) {
         bot.medkits--;
-        bot.hp = Math.min(PLAYER_MAX_HP, bot.hp + 85);
+        bot.hp = Math.min(bot.maxHp, bot.hp + 45);
       }
 
       let moveSpeed = 0;
@@ -1677,7 +1678,7 @@ class EmberDropGame {
       animateCharacter(bot.mesh, dt, {
         speed: moveSpeed,
         camera: this.camera,
-        hpRatio: bot.hp / PLAYER_MAX_HP,
+        hpRatio: bot.hp / (bot.maxHp || PLAYER_MAX_HP),
         showBar: true,
       });
     }
@@ -1702,7 +1703,7 @@ class EmberDropGame {
         crouch: a.crouch,
         dropping: a.dropping,
         camera: this.camera,
-        hpRatio: a.hp / PLAYER_MAX_HP,
+        hpRatio: a.hp / (a.maxHp || PLAYER_MAX_HP),
         showBar: true,
       });
     }
