@@ -3,8 +3,9 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import {
   SKINS, WEAPONS, POIS, ZONE_PHASES, BOT_NAMES, MAX_PLAYERS,
   PLAYER_MAX_HP, PLAYER_MAX_ARMOR, PLAYER_RADIUS, PLAYER_HEIGHT,
-  CROUCH_HEIGHT, GRAVITY, HALF_WORLD, ULSOOR_LAKE,
+  CROUCH_HEIGHT, GRAVITY, HALF_WORLD,
 } from './config.js';
+import { latLonToWorld } from './geo.js';
 import { sound } from './audio.js';
 import {
   createCharacterMesh, setCharacterSkin, setCharacterWeapon,
@@ -24,6 +25,8 @@ const ui = {
   nameInput: $('player-name'),
   skinPicker: $('skin-picker'),
   netPill: $('net-status-pill'),
+  mapStatus: $('map-status-pill'),
+  mapLayerBtn: $('btn-map-layer'),
   muteLobby: $('btn-mute-lobby'),
   mutePause: $('btn-pause-mute'),
   playSolo: $('btn-play-solo'),
@@ -90,12 +93,11 @@ const minimapCtx = ui.minimap.getContext('2d');
 
 class EmberDropGame {
   constructor() {
-    this.state = 'LOBBY'; // LOBBY | PLANE | DROPPING | PLAYING | RESULT
+    this.state = 'LOBBY';
     this.selectedSkin = SKINS[0].id;
     this.playerName = 'STRIKER';
     this.isTouch = ('ontouchstart' in window) || navigator.maxTouchPoints > 0;
 
-    // Renderer & Scene
     this.renderer = new THREE.WebGLRenderer({ canvas: ui.canvas, antialias: true, powerPreference: 'high-performance' });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
     this.renderer.setSize(window.innerWidth, window.innerHeight);
@@ -106,36 +108,34 @@ class EmberDropGame {
     this.renderer.toneMappingExposure = 1.05;
 
     this.scene = new THREE.Scene();
-    // True PBR metallic & glass reflections across skyscrapers, vehicles, metro & weapons
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
     pmrem.dispose();
 
-    this.camera = new THREE.PerspectiveCamera(64, window.innerWidth / window.innerHeight, 0.2, 560);
-    this.world = new World(this.scene);
+    this.camera = new THREE.PerspectiveCamera(64, window.innerWidth / window.innerHeight, 0.2, 920);
+    this.world = new World(this.scene, (status) => {
+      if (ui.mapStatus) ui.mapStatus.textContent = status;
+    });
 
-    // Dynamic muzzle flash light for realistic weapon fire illumination
     this.muzzleLight = new THREE.PointLight(0xffcb66, 0, 14);
     this.scene.add(this.muzzleLight);
     this.muzzleLightTimer = 0;
 
-    // Lobby showcase avatar standing in Cubbon Park overlooking Vidhana Soudha
+    // Lobby showcase avatar standing south of real Vidhana Soudha facing its grand dome
     this.lobbyAvatar = createCharacterMesh(this.selectedSkin, false);
-    const lx = 0;
-    const lz = -10;
-    this.lobbyAvatar.position.set(lx, getTerrainHeight(lx, lz), lz);
+    const lobbyPt = latLonToWorld(12.9781, 77.5906);
+    this.lobbyAvatar.position.set(lobbyPt.x, 0, lobbyPt.z);
     this.lobbyAvatar.rotation.y = Math.PI;
     this.scene.add(this.lobbyAvatar);
     this.lastWeaponSig = '';
 
-    // Entities & match state
-    this.actors = new Map(); // id -> actor
-    this.loot = []; // { id, x, y, z, kind, value, weaponId, mesh }
+    this.actors = new Map();
+    this.loot = [];
     this.tracers = [];
     this.particles = [];
-    this.gunBlips = []; // { x, z, life }
+    this.gunBlips = [];
     this.zone = this.makeInitialZone();
-    this.plane = { startX: -135, startZ: -45, endX: 135, endZ: 45, t: 0, dur: 22 };
+    this.plane = { startX: -350, startZ: -120, endX: 350, endZ: 120, t: 0, dur: 22 };
     this.matchTime = 0;
     this.myKills = 0;
     this.myHeadshots = 0;
@@ -150,7 +150,6 @@ class EmberDropGame {
     this.lastTime = performance.now();
     this.elapsed = 0;
 
-    // Feedback timers
     this.hitMarkerTimer = 0;
     this.dmgVigTimer = 0;
     this.healVigTimer = 0;
@@ -159,7 +158,6 @@ class EmberDropGame {
     this.recoilPitch = 0;
     this.crosshairBloom = 0;
 
-    // Input state
     this.keys = new Set();
     this.firing = false;
     this.ads = false;
@@ -170,13 +168,11 @@ class EmberDropGame {
     this.touchAimId = null;
     this.touchAimLast = { x: 0, y: 0 };
 
-    // Reusable vectors
     this._v1 = new THREE.Vector3();
     this._v2 = new THREE.Vector3();
     this._v3 = new THREE.Vector3();
     this._camDir = new THREE.Vector3();
 
-    // Multiplayer
     this.net = new NetManager({
       onStatus: (text) => {
         ui.netPill.textContent = text;
@@ -200,9 +196,7 @@ class EmberDropGame {
       },
       onPeerLeave: (peerId) => {
         const actor = this.actors.get(peerId);
-        if (actor && actor.alive) {
-          this.eliminateActor(actor, null, 'LEFT', false);
-        }
+        if (actor && actor.alive) this.eliminateActor(actor, null, 'LEFT', false);
       },
       onMessage: (msg, fromId) => this.handleNetMessage(msg, fromId),
     });
@@ -215,21 +209,13 @@ class EmberDropGame {
   }
 
   makeInitialZone() {
-    const cx = (Math.random() - 0.5) * 32;
-    const cz = (Math.random() - 0.5) * 32;
+    const cx = (Math.random() - 0.5) * 90;
+    const cz = (Math.random() - 0.5) * 90;
     return {
-      phase: 0,
-      shrinking: false,
-      timer: ZONE_PHASES[0].wait,
-      cx: 0,
-      cz: 0,
-      currentRadius: 138,
-      startCx: 0,
-      startCz: 0,
-      startRadius: 138,
-      nextCx: cx,
-      nextCz: cz,
-      nextRadius: ZONE_PHASES[0].targetRadius,
+      phase: 0, shrinking: false, timer: ZONE_PHASES[0].wait,
+      cx: 0, cz: 0, currentRadius: 365,
+      startCx: 0, startCz: 0, startRadius: 365,
+      nextCx: cx, nextCz: cz, nextRadius: ZONE_PHASES[0].targetRadius,
       dps: ZONE_PHASES[0].dps,
     };
   }
@@ -290,6 +276,16 @@ class EmberDropGame {
     ui.muteLobby.addEventListener('click', toggleMute);
     ui.mutePause.addEventListener('click', toggleMute);
 
+    if (ui.mapLayerBtn) {
+      ui.mapLayerBtn.addEventListener('click', () => {
+        sound.unlock();
+        sound.playClick();
+        const next = this.world.mapLayer === 'satellite' ? 'street' : 'satellite';
+        this.world.setMapLayer(next);
+        ui.mapLayerBtn.textContent = next === 'satellite' ? 'MAP: SAT' : 'MAP: STREET';
+      });
+    }
+
     ui.playSolo.addEventListener('click', () => {
       sound.unlock();
       sound.playClick();
@@ -316,9 +312,7 @@ class EmberDropGame {
       const url = this.net.getShareUrl();
       navigator.clipboard?.writeText(url).then(() => {
         ui.roomMsg.textContent = 'Invite link copied! Send it to friends.';
-      }).catch(() => {
-        ui.roomMsg.textContent = url;
-      });
+      }).catch(() => { ui.roomMsg.textContent = url; });
     });
 
     ui.startOnline.addEventListener('click', () => {
@@ -329,81 +323,53 @@ class EmberDropGame {
     });
 
     ui.leaveRoom.addEventListener('click', () => this.net.leave());
-
-    // Pause / Result buttons
     $('btn-hud-pause').addEventListener('click', () => this.setPaused(true));
     $('btn-resume').addEventListener('click', () => this.setPaused(false));
     $('btn-quit-match').addEventListener('click', () => this.returnToLobby());
     $('btn-play-again').addEventListener('click', () => {
-      if (this.net.isOnline && !this.net.isHost) {
-        this.returnToLobby();
-      } else {
-        this.startMatch(this.net.isHost);
-      }
+      if (this.net.isOnline && !this.net.isHost) this.returnToLobby();
+      else this.startMatch(this.net.isHost);
     });
     $('btn-back-lobby').addEventListener('click', () => this.returnToLobby());
-
-    // Utility click buttons
     $('btn-util-heal').addEventListener('click', () => this.tryHeal());
     $('btn-util-gloo').addEventListener('click', () => this.tryGlooWall());
 
-    // Keyboard
     window.addEventListener('keydown', (e) => {
       if (document.activeElement === ui.nameInput || document.activeElement === ui.roomCodeInput) return;
       const k = e.code;
       this.keys.add(k);
-
       if (k === 'KeyM') { toggleMute(); return; }
-      if (this.state === 'PLANE' && (k === 'KeyF' || k === 'Space')) {
-        this.jumpFromPlane();
-        return;
-      }
+      if (this.state === 'PLANE' && (k === 'KeyF' || k === 'Space')) { this.jumpFromPlane(); return; }
       if (this.state !== 'PLAYING' && this.state !== 'DROPPING') return;
-
       if (k === 'KeyR') this.startReload();
       if (k === 'KeyG' || k === 'KeyQ') this.tryGlooWall();
       if (k === 'KeyH' || k === 'KeyB') this.tryHeal();
-      if (k === 'KeyC') {
-        const me = this.getMe();
-        if (me) me.crouch = !me.crouch;
-      }
+      if (k === 'KeyC') { const me = this.getMe(); if (me) me.crouch = !me.crouch; }
       if (k === 'Digit1') this.switchSlot(0);
       if (k === 'Digit2') this.switchSlot(1);
       if (k === 'Digit3') this.switchSlot(2);
       if (k === 'KeyE' || k === 'KeyF') this.tryManualPickup();
     });
 
-    window.addEventListener('keyup', (e) => {
-      this.keys.delete(e.code);
-    });
+    window.addEventListener('keyup', (e) => this.keys.delete(e.code));
 
-    // Pointer Lock & Mouse
     ui.canvas.addEventListener('mousedown', (e) => {
       if (this.state !== 'PLAYING' && this.state !== 'DROPPING' && this.state !== 'PLANE') return;
       sound.unlock();
-      if (!this.isTouch && !this.pointerLocked && !this.paused) {
-        ui.canvas.requestPointerLock?.();
-      }
+      if (!this.isTouch && !this.pointerLocked && !this.paused) ui.canvas.requestPointerLock?.();
       if (e.button === 0) this.firing = true;
       if (e.button === 2) this.ads = true;
     });
-
     window.addEventListener('mouseup', (e) => {
       if (e.button === 0) this.firing = false;
       if (e.button === 2) this.ads = false;
     });
-
     window.addEventListener('contextmenu', (e) => {
       if (this.state === 'PLAYING' || this.state === 'DROPPING') e.preventDefault();
     });
-
     document.addEventListener('pointerlockchange', () => {
       this.pointerLocked = document.pointerLockElement === ui.canvas;
-      if (!this.pointerLocked && (this.state === 'PLAYING' || this.state === 'DROPPING') && !this.isTouch && !this.paused) {
-        // Keep seamless play unless user paused intentionally
-      }
     });
-
     window.addEventListener('mousemove', (e) => {
       if (this.state === 'LOBBY' || this.state === 'RESULT' || this.paused) return;
       if (this.pointerLocked || e.buttons & 1 || e.buttons & 2) {
@@ -412,7 +378,6 @@ class EmberDropGame {
         this.pitch = Math.max(-0.95, Math.min(0.68, this.pitch - e.movementY * sens));
       }
     });
-
     window.addEventListener('wheel', (e) => {
       if (this.state !== 'PLAYING') return;
       const me = this.getMe();
@@ -420,10 +385,7 @@ class EmberDropGame {
       const dir = e.deltaY > 0 ? 1 : -1;
       for (let step = 1; step <= 3; step++) {
         const idx = (me.activeSlot + dir * step + 3) % 3;
-        if (me.slots[idx]) {
-          this.switchSlot(idx);
-          break;
-        }
+        if (me.slots[idx]) { this.switchSlot(idx); break; }
       }
     }, { passive: true });
 
@@ -432,20 +394,15 @@ class EmberDropGame {
 
   bindTouchControls() {
     if (!this.isTouch) return;
-
     ui.touchMove.addEventListener('touchstart', (e) => {
       const t = e.changedTouches[0];
       this.touchMoveId = t.identifier;
       this.updateTouchMove(t);
     }, { passive: false });
-
     ui.touchMove.addEventListener('touchmove', (e) => {
       e.preventDefault();
-      for (const t of e.changedTouches) {
-        if (t.identifier === this.touchMoveId) this.updateTouchMove(t);
-      }
+      for (const t of e.changedTouches) if (t.identifier === this.touchMoveId) this.updateTouchMove(t);
     }, { passive: false });
-
     const endMove = (e) => {
       for (const t of e.changedTouches) {
         if (t.identifier === this.touchMoveId) {
@@ -463,7 +420,6 @@ class EmberDropGame {
       this.touchAimId = t.identifier;
       this.touchAimLast = { x: t.clientX, y: t.clientY };
     }, { passive: false });
-
     ui.touchAim.addEventListener('touchmove', (e) => {
       e.preventDefault();
       for (const t of e.changedTouches) {
@@ -477,11 +433,8 @@ class EmberDropGame {
         }
       }
     }, { passive: false });
-
     const endAim = (e) => {
-      for (const t of e.changedTouches) {
-        if (t.identifier === this.touchAimId) this.touchAimId = null;
-      }
+      for (const t of e.changedTouches) if (t.identifier === this.touchAimId) this.touchAimId = null;
     };
     ui.touchAim.addEventListener('touchend', endAim);
     ui.touchAim.addEventListener('touchcancel', endAim);
@@ -520,8 +473,7 @@ class EmberDropGame {
     this.paused = flag;
     ui.pause.classList.toggle('hidden', !flag);
     if (flag) {
-      this.firing = false;
-      this.ads = false;
+      this.firing = false; this.ads = false;
       document.exitPointerLock?.();
     } else if (!this.isTouch) {
       ui.canvas.requestPointerLock?.();
@@ -529,9 +481,7 @@ class EmberDropGame {
   }
 
   clearMatchObjects() {
-    for (const a of this.actors.values()) {
-      this.scene.remove(a.mesh);
-    }
+    for (const a of this.actors.values()) this.scene.remove(a.mesh);
     this.actors.clear();
     for (const l of this.loot) this.scene.remove(l.mesh);
     this.loot = [];
@@ -545,56 +495,30 @@ class EmberDropGame {
     this.gunBlips = [];
   }
 
-  createActor({ id, name, skin, isBot = false, isMe = false, isRemote = false, x = 0, y = 78, z = 0 }) {
+  createActor({ id, name, skin, isBot = false, isMe = false, isRemote = false, x = 0, y = 132, z = 0 }) {
     const mesh = createCharacterMesh(skin, !isMe);
     mesh.position.set(x, y, z);
-    mesh.visible = false; // hidden while in plane
+    mesh.visible = false;
     this.scene.add(mesh);
 
     const starterPistol = { weaponId: 'pistol', mag: WEAPONS.pistol.magSize, reserve: WEAPONS.pistol.reserveStart };
     const starterAR = { weaponId: 'ar', mag: WEAPONS.ar.magSize, reserve: WEAPONS.ar.reserveStart };
     const actor = {
-      id, name, skin, isBot, isMe, isRemote,
-      mesh,
+      id, name, skin, isBot, isMe, isRemote, mesh,
       pos: new THREE.Vector3(x, y, z),
       targetPos: new THREE.Vector3(x, y, z),
       vel: new THREE.Vector3(),
-      yaw: Math.random() * Math.PI * 2,
-      targetYaw: 0,
-      hp: PLAYER_MAX_HP,
-      armor: isBot ? 25 : 0,
-      helmetLv: 0,
-      vestLv: 0,
-      alive: true,
-      inPlane: true,
-      dropping: false,
-      crouch: false,
-      grounded: false,
+      yaw: Math.random() * Math.PI * 2, targetYaw: 0,
+      hp: PLAYER_MAX_HP, armor: isBot ? 25 : 0, helmetLv: 0, vestLv: 0,
+      alive: true, inPlane: true, dropping: false, crouch: false, grounded: false,
       slots: [isBot ? starterAR : null, null, starterPistol],
       activeSlot: isBot ? 0 : 2,
-      medkits: 2,
-      gloo: 3,
-      fireCd: 0,
-      reloadTimer: 0,
-      reloadTotal: 0,
-      healTimer: 0,
-      muzzleTimer: 0,
-      kills: 0,
-      // AI state
-      aiDropAt: 0.12 + Math.random() * 0.72,
-      aiTargetId: null,
-      aiGoal: new THREE.Vector3(),
-      aiDecisionTimer: 0,
-      aiStrafeDir: Math.random() > 0.5 ? 1 : -1,
-      aiStrafeTimer: 0,
-      aiSkill: 0.45 + Math.random() * 0.45,
-      aiGlooCd: 0,
+      medkits: 2, gloo: 3, fireCd: 0, reloadTimer: 0, reloadTotal: 0, healTimer: 0, muzzleTimer: 0, kills: 0,
+      aiDropAt: 0.12 + Math.random() * 0.72, aiTargetId: null, aiGoal: new THREE.Vector3(),
+      aiDecisionTimer: 0, aiStrafeDir: Math.random() > 0.5 ? 1 : -1, aiStrafeTimer: 0,
+      aiSkill: 0.45 + Math.random() * 0.45, aiGlooCd: 0,
     };
-
-    if (actor.slots[actor.activeSlot]) {
-      setCharacterWeapon(mesh, actor.slots[actor.activeSlot].weaponId);
-    }
-
+    if (actor.slots[actor.activeSlot]) setCharacterWeapon(mesh, actor.slots[actor.activeSlot].weaponId);
     this.actors.set(id, actor);
     return actor;
   }
@@ -603,115 +527,53 @@ class EmberDropGame {
     this.clearMatchObjects();
     this.lobbyAvatar.visible = false;
     this.paused = false;
-    this.matchTime = 0;
-    this.myKills = 0;
-    this.myHeadshots = 0;
-    this.myDamage = 0;
-    this.killerName = '';
-    this.firing = false;
-    this.ads = false;
-    this.recoilPitch = 0;
-    this.crosshairBloom = 0;
+    this.matchTime = 0; this.myKills = 0; this.myHeadshots = 0; this.myDamage = 0;
+    this.killerName = ''; this.firing = false; this.ads = false;
+    this.recoilPitch = 0; this.crosshairBloom = 0;
 
-    // Flight path across island
     if (seedPacket?.plane) {
       this.plane = seedPacket.plane;
     } else {
       const ang = Math.random() * Math.PI * 2;
-      const r = 132;
+      const r = 350;
       this.plane = {
-        startX: Math.cos(ang) * r,
-        startZ: Math.sin(ang) * r,
-        endX: -Math.cos(ang) * r,
-        endZ: -Math.sin(ang) * r,
-        t: 0,
-        dur: 20,
+        startX: Math.cos(ang) * r, startZ: Math.sin(ang) * r,
+        endX: -Math.cos(ang) * r, endZ: -Math.sin(ang) * r,
+        t: 0, dur: 22,
       };
     }
 
     this.zone = seedPacket?.zone || this.makeInitialZone();
     this.world.planeGroup.visible = true;
-
     const myId = online ? this.net.myId : 'local';
 
     if (online && this.net.isHost) {
       const roster = this.net.getRoster();
-      const playerDefs = roster.map((p) => ({
-        id: p.id, name: p.name, skin: p.skin, isBot: false,
-      }));
+      const playerDefs = roster.map((p) => ({ id: p.id, name: p.name, skin: p.skin, isBot: false }));
       const usedNames = new Set(playerDefs.map((p) => p.name));
       let botIdx = 0;
       while (playerDefs.length < MAX_PLAYERS) {
         const bname = BOT_NAMES[botIdx % BOT_NAMES.length] + (botIdx >= BOT_NAMES.length ? botIdx : '');
         botIdx++;
         if (usedNames.has(bname)) continue;
-        playerDefs.push({
-          id: 'bot-' + botIdx,
-          name: bname,
-          skin: SKINS[Math.floor(Math.random() * SKINS.length)].id,
-          isBot: true,
-        });
+        playerDefs.push({ id: 'bot-' + botIdx, name: bname, skin: SKINS[Math.floor(Math.random() * SKINS.length)].id, isBot: true });
       }
-      this.net.broadcast({
-        t: 'start',
-        plane: this.plane,
-        zone: this.zone,
-        players: playerDefs,
-      });
+      this.net.broadcast({ t: 'start', plane: this.plane, zone: this.zone, players: playerDefs });
       for (const p of playerDefs) {
-        this.createActor({
-          id: p.id,
-          name: p.name,
-          skin: p.skin,
-          isBot: p.isBot,
-          isMe: p.id === myId,
-          isRemote: !p.isBot && p.id !== myId,
-          x: this.plane.startX,
-          y: 78,
-          z: this.plane.startZ,
-        });
+        this.createActor({ id: p.id, name: p.name, skin: p.skin, isBot: p.isBot, isMe: p.id === myId, isRemote: !p.isBot && p.id !== myId, x: this.plane.startX, y: 132, z: this.plane.startZ });
       }
     } else if (online && seedPacket?.players) {
       for (const p of seedPacket.players) {
-        this.createActor({
-          id: p.id,
-          name: p.name,
-          skin: p.skin,
-          isBot: p.isBot,
-          isMe: p.id === myId,
-          isRemote: p.id !== myId,
-          x: this.plane.startX,
-          y: 78,
-          z: this.plane.startZ,
-        });
+        this.createActor({ id: p.id, name: p.name, skin: p.skin, isBot: p.isBot, isMe: p.id === myId, isRemote: p.id !== myId, x: this.plane.startX, y: 132, z: this.plane.startZ });
       }
     } else {
-      // Solo vs 19 bots
-      this.createActor({
-        id: 'local',
-        name: this.playerName,
-        skin: this.selectedSkin,
-        isMe: true,
-        x: this.plane.startX,
-        y: 78,
-        z: this.plane.startZ,
-      });
+      this.createActor({ id: 'local', name: this.playerName, skin: this.selectedSkin, isMe: true, x: this.plane.startX, y: 132, z: this.plane.startZ });
       for (let i = 0; i < MAX_PLAYERS - 1; i++) {
-        this.createActor({
-          id: 'bot-' + (i + 1),
-          name: BOT_NAMES[i % BOT_NAMES.length],
-          skin: SKINS[(i + 1) % SKINS.length].id,
-          isBot: true,
-          x: this.plane.startX,
-          y: 78,
-          z: this.plane.startZ,
-        });
+        this.createActor({ id: 'bot-' + (i + 1), name: BOT_NAMES[i % BOT_NAMES.length], skin: SKINS[(i + 1) % SKINS.length].id, isBot: true, x: this.plane.startX, y: 132, z: this.plane.startZ });
       }
     }
 
     this.spawnInitialLoot();
-
-    // Update UI
     this.state = 'PLANE';
     ui.lobby.classList.add('hidden');
     ui.result.classList.add('hidden');
@@ -729,41 +591,24 @@ class EmberDropGame {
     this.clearMatchObjects();
     this.world.planeGroup.visible = false;
     this.lobbyAvatar.visible = true;
-    this.state = 'LOBBY';
-    this.paused = false;
-    this.firing = false;
-    this.ads = false;
+    this.state = 'LOBBY'; this.paused = false; this.firing = false; this.ads = false;
     document.exitPointerLock?.();
-    ui.hud.classList.add('hidden');
-    ui.pause.classList.add('hidden');
-    ui.result.classList.add('hidden');
-    ui.scope.classList.add('hidden');
-    ui.zoneVig.classList.add('hidden');
-    ui.dmgVig.classList.add('hidden');
-    ui.healVig.classList.add('hidden');
-    ui.zoneAlert.classList.add('hidden');
-    ui.planePrompt.classList.add('hidden');
+    ui.hud.classList.add('hidden'); ui.pause.classList.add('hidden'); ui.result.classList.add('hidden');
+    ui.scope.classList.add('hidden'); ui.zoneVig.classList.add('hidden'); ui.dmgVig.classList.add('hidden');
+    ui.healVig.classList.add('hidden'); ui.zoneAlert.classList.add('hidden'); ui.planePrompt.classList.add('hidden');
     ui.lobby.classList.remove('hidden');
   }
 
   spawnInitialLoot() {
     const gunPool = ['ar', 'smg', 'ar', 'shotgun', 'smg', 'sniper'];
-    const spots = this.world.lootSpawns;
-    for (let i = 0; i < spots.length; i++) {
-      const s = spots[i];
+    for (const s of this.world.lootSpawns) {
       const roll = Math.random();
       let kind = 'weapon';
-      let weaponId = gunPool[Math.floor(Math.random() * gunPool.length)];
+      const weaponId = gunPool[Math.floor(Math.random() * gunPool.length)];
       let value = 1;
-      if (roll > 0.62 && roll <= 0.76) {
-        kind = 'medkit';
-      } else if (roll > 0.76 && roll <= 0.88) {
-        kind = 'gloo';
-        value = 2;
-      } else if (roll > 0.88) {
-        kind = Math.random() > 0.4 ? 'vest' : 'helmet';
-        value = 1 + Math.floor(Math.random() * 3);
-      }
+      if (roll > 0.62 && roll <= 0.76) kind = 'medkit';
+      else if (roll > 0.76 && roll <= 0.88) { kind = 'gloo'; value = 2; }
+      else if (roll > 0.88) { kind = Math.random() > 0.4 ? 'vest' : 'helmet'; value = 1 + Math.floor(Math.random() * 3); }
       this.addLootItem(s.x, s.z, kind, weaponId, value);
     }
   }
@@ -775,14 +620,13 @@ class EmberDropGame {
     else if (kind === 'gloo') color = 0x38bdf8;
     else if (kind === 'vest' || kind === 'helmet') color = 0x60a5fa;
     else color = new THREE.Color(WEAPONS[weaponId].rarity).getHex();
-
     const g = new THREE.Group();
     const box = new THREE.Mesh(
-      kind === 'weapon' ? new THREE.BoxGeometry(0.9, 0.28, 0.34) : new THREE.BoxGeometry(0.55, 0.45, 0.55),
+      kind === 'weapon' ? new THREE.BoxGeometry(0.95, 0.3, 0.36) : new THREE.BoxGeometry(0.58, 0.48, 0.58),
       new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: 0.35, roughness: 0.35 })
     );
     const ring = new THREE.Mesh(
-      new THREE.RingGeometry(0.45, 0.62, 16),
+      new THREE.RingGeometry(0.45, 0.68, 16),
       new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.65, side: THREE.DoubleSide })
     );
     ring.rotation.x = -Math.PI / 2;
@@ -790,47 +634,33 @@ class EmberDropGame {
     g.add(box, ring);
     g.position.set(x, y, z);
     this.scene.add(g);
-
     this.loot.push({ id: this.nextLootId++, x, y, z, kind, weaponId, value, mesh: g });
   }
 
-  getMe() {
-    return this.actors.get(this.net.isOnline ? this.net.myId : 'local') || null;
-  }
-
-  getActiveWeapon(actor) {
-    if (!actor) return null;
-    return actor.slots[actor.activeSlot] || null;
-  }
+  getMe() { return this.actors.get(this.net.isOnline ? this.net.myId : 'local') || null; }
+  getActiveWeapon(actor) { return actor ? (actor.slots[actor.activeSlot] || null) : null; }
 
   jumpFromPlane() {
     if (this.state !== 'PLANE') return;
     const me = this.getMe();
     if (!me) return;
-    me.inPlane = false;
-    me.dropping = true;
-    me.mesh.visible = true;
-    me.pos.copy(this.world.planeGroup.position);
-    me.pos.y -= 2.5;
+    me.inPlane = false; me.dropping = true; me.mesh.visible = true;
+    me.pos.copy(this.world.planeGroup.position); me.pos.y -= 2.5;
     me.vel.set(0, -5, 0);
     this.state = 'DROPPING';
     ui.planePrompt.classList.add('hidden');
     ui.tbtnDrop.classList.add('hidden');
     sound.playClick();
     if (!this.isTouch) ui.canvas.requestPointerLock?.();
-    if (this.net.isOnline) {
-      this.net.send({ t: 'drop', id: me.id, x: me.pos.x, y: me.pos.y, z: me.pos.z });
-    }
+    if (this.net.isOnline) this.net.send({ t: 'drop', id: me.id, x: me.pos.x, y: me.pos.y, z: me.pos.z });
   }
 
   switchSlot(idx) {
     const me = this.getMe();
     if (!me || !me.alive || !me.slots[idx] || me.activeSlot === idx) return;
-    me.activeSlot = idx;
-    me.reloadTimer = 0;
+    me.activeSlot = idx; me.reloadTimer = 0;
     setCharacterWeapon(me.mesh, me.slots[idx].weaponId);
-    sound.playClick();
-    this.updateHUD();
+    sound.playClick(); this.updateHUD();
   }
 
   startReload() {
@@ -840,9 +670,7 @@ class EmberDropGame {
     if (!slot) return;
     const def = WEAPONS[slot.weaponId];
     if (me.reloadTimer > 0 || slot.mag >= def.magSize || slot.reserve <= 0) return;
-    me.reloadTimer = def.reloadTime;
-    me.reloadTotal = def.reloadTime;
-    me.healTimer = 0;
+    me.reloadTimer = def.reloadTime; me.reloadTotal = def.reloadTime; me.healTimer = 0;
     sound.playReload();
   }
 
@@ -850,34 +678,26 @@ class EmberDropGame {
     const me = this.getMe();
     if (!me || !me.alive || me.dropping || me.inPlane) return;
     if (me.medkits <= 0 || me.hp >= PLAYER_MAX_HP || me.healTimer > 0) return;
-    me.healTimer = 2.6;
-    me.reloadTimer = 0;
-    sound.playClick();
+    me.healTimer = 2.6; me.reloadTimer = 0; sound.playClick();
   }
 
   tryGlooWall() {
     const me = this.getMe();
-    if (!me || !me.alive || me.dropping || me.inPlane) return;
-    if (me.gloo <= 0) return;
+    if (!me || !me.alive || me.dropping || me.inPlane || me.gloo <= 0) return;
     me.gloo--;
-    const fx = -Math.sin(this.yaw);
-    const fz = -Math.cos(this.yaw);
-    const gx = me.pos.x + fx * 3.8;
-    const gz = me.pos.z + fz * 3.8;
+    const gx = me.pos.x - Math.sin(this.yaw) * 3.8;
+    const gz = me.pos.z - Math.cos(this.yaw) * 3.8;
     this.world.spawnGlooWall(gx, gz, this.yaw);
     sound.playGloo();
-    this.spawnBurst(new THREE.Vector3(gx, getTerrainHeight(gx, gz) + 1.2, gz), 0x45d7ff, 12);
-    if (this.net.isOnline) {
-      this.net.send({ t: 'gloo', x: gx, z: gz, yaw: this.yaw });
-    }
+    this.spawnBurst(new THREE.Vector3(gx, 1.2, gz), 0x45d7ff, 12);
+    if (this.net.isOnline) this.net.send({ t: 'gloo', x: gx, z: gz, yaw: this.yaw });
     this.updateHUD();
   }
 
   tryManualPickup() {
     const me = this.getMe();
     if (!me || !me.alive || me.dropping || me.inPlane) return;
-    let nearest = null;
-    let bestD = 3.2;
+    let nearest = null; let bestD = 3.2;
     for (const item of this.loot) {
       if (item.kind !== 'weapon') continue;
       const d = Math.hypot(item.x - me.pos.x, item.z - me.pos.z);
@@ -887,40 +707,28 @@ class EmberDropGame {
     const def = WEAPONS[nearest.weaponId];
     const targetSlot = !me.slots[0] ? 0 : !me.slots[1] ? 1 : (me.activeSlot < 2 ? me.activeSlot : 0);
     me.slots[targetSlot] = { weaponId: def.id, mag: def.magSize, reserve: def.reserveStart };
-    me.activeSlot = targetSlot;
-    me.reloadTimer = 0;
+    me.activeSlot = targetSlot; me.reloadTimer = 0;
     setCharacterWeapon(me.mesh, def.id);
-    this.removeLoot(nearest);
-    sound.playPickup();
-    this.updateHUD();
+    this.removeLoot(nearest); sound.playPickup(); this.updateHUD();
   }
 
-  removeLoot(item) {
-    this.scene.remove(item.mesh);
-    this.loot = this.loot.filter((l) => l !== item);
-  }
+  removeLoot(item) { this.scene.remove(item.mesh); this.loot = this.loot.filter((l) => l !== item); }
 
   spawnTracer(from, to, color = 0xffe48f) {
     const geo = new THREE.BufferGeometry().setFromPoints([from.clone(), to.clone()]);
-    const mat = new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.9 });
-    const line = new THREE.Line(geo, mat);
+    const line = new THREE.Line(geo, new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.9 }));
     this.scene.add(line);
     this.tracers.push({ line, life: 0.085, maxLife: 0.085 });
   }
 
   spawnBurst(pos, color = 0xffb347, count = 7) {
     for (let i = 0; i < count; i++) {
-      const m = new THREE.Mesh(
-        new THREE.BoxGeometry(0.11, 0.11, 0.11),
-        new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 1 })
-      );
-      m.position.copy(pos);
-      this.scene.add(m);
+      const m = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.11, 0.11), new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 1 }));
+      m.position.copy(pos); this.scene.add(m);
       this.particles.push({
         mesh: m,
         vel: new THREE.Vector3((Math.random() - 0.5) * 7, 2 + Math.random() * 5, (Math.random() - 0.5) * 7),
-        life: 0.25 + Math.random() * 0.25,
-        maxLife: 0.5,
+        life: 0.25 + Math.random() * 0.25, maxLife: 0.5,
       });
     }
   }
@@ -928,13 +736,11 @@ class EmberDropGame {
   spawnDamageNumber(worldPos, amount, isHeadshot) {
     const p = worldPos.clone().project(this.camera);
     if (p.z > 1) return;
-    const x = (p.x * 0.5 + 0.5) * window.innerWidth;
-    const y = (-p.y * 0.5 + 0.5) * window.innerHeight;
     const el = document.createElement('div');
     el.className = 'dmg-num' + (isHeadshot ? ' hs' : '');
     el.textContent = isHeadshot ? `${Math.round(amount)}!` : `${Math.round(amount)}`;
-    el.style.left = `${x + (Math.random() - 0.5) * 18}px`;
-    el.style.top = `${y}px`;
+    el.style.left = `${(p.x * 0.5 + 0.5) * window.innerWidth + (Math.random() - 0.5) * 18}px`;
+    el.style.top = `${(-p.y * 0.5 + 0.5) * window.innerHeight}px`;
     ui.dmgNums.appendChild(el);
     setTimeout(() => el.remove(), 750);
   }
@@ -948,51 +754,27 @@ class EmberDropGame {
     setTimeout(() => item.remove(), 6500);
   }
 
-  // Test ray against living enemy hitboxes (Head sphere checked FIRST!)
   raycastActors(origin, dir, maxDist, ignoreId) {
     let best = null;
     for (const a of this.actors.values()) {
       if (!a.alive || a.inPlane || a.id === ignoreId) continue;
       const headY = a.pos.y + (a.crouch ? 1.05 : 1.52);
-      const headR = 0.32;
-
-      // Head sphere
-      const hx = a.pos.x - origin.x;
-      const hy = headY - origin.y;
-      const hz = a.pos.z - origin.z;
+      const hx = a.pos.x - origin.x, hy = headY - origin.y, hz = a.pos.z - origin.z;
       const tProj = hx * dir.x + hy * dir.y + hz * dir.z;
-      if (tProj > 0 && tProj < maxDist) {
-        const dSq = (hx * hx + hy * hy + hz * hz) - tProj * tProj;
-        if (dSq <= headR * headR) {
-          if (!best || tProj < best.dist) {
-            best = {
-              actor: a,
-              dist: tProj,
-              headshot: true,
-              point: new THREE.Vector3(origin.x + dir.x * tProj, origin.y + dir.y * tProj, origin.z + dir.z * tProj),
-            };
-          }
-          continue;
+      if (tProj > 0 && tProj < maxDist && (hx * hx + hy * hy + hz * hz) - tProj * tProj <= 0.1024) {
+        if (!best || tProj < best.dist) {
+          best = { actor: a, dist: tProj, headshot: true, point: new THREE.Vector3(origin.x + dir.x * tProj, origin.y + dir.y * tProj, origin.z + dir.z * tProj) };
         }
+        continue;
       }
-
-      // Body cylinder approx via sphere-like check along vertical segment
-      const bodyTop = a.pos.y + (a.crouch ? 0.92 : 1.32);
-      const bodyBot = a.pos.y + 0.25;
-      const bx = a.pos.x - origin.x;
-      const bz = a.pos.z - origin.z;
+      const bx = a.pos.x - origin.x, bz = a.pos.z - origin.z;
       const flatLenSq = dir.x * dir.x + dir.z * dir.z;
       if (flatLenSq > 1e-5) {
         const t = (bx * dir.x + bz * dir.z) / flatLenSq;
         if (t > 0 && t < maxDist) {
-          const px = origin.x + dir.x * t;
-          const py = origin.y + dir.y * t;
-          const pz = origin.z + dir.z * t;
-          const distXZ = Math.hypot(px - a.pos.x, pz - a.pos.z);
-          if (distXZ <= 0.56 && py >= bodyBot && py <= bodyTop) {
-            if (!best || t < best.dist) {
-              best = { actor: a, dist: t, headshot: false, point: new THREE.Vector3(px, py, pz) };
-            }
+          const px = origin.x + dir.x * t, py = origin.y + dir.y * t, pz = origin.z + dir.z * t;
+          if (Math.hypot(px - a.pos.x, pz - a.pos.z) <= 0.56 && py >= a.pos.y + 0.25 && py <= a.pos.y + (a.crouch ? 0.92 : 1.32)) {
+            if (!best || t < best.dist) best = { actor: a, dist: t, headshot: false, point: new THREE.Vector3(px, py, pz) };
           }
         }
       }
@@ -1004,10 +786,7 @@ class EmberDropGame {
     const def = WEAPONS[weaponId] || WEAPONS.ar;
     const me = this.getMe();
     const dToMe = me ? shooter.pos.distanceTo(me.pos) : 10;
-    const volScale = shooter.isMe ? 1 : Math.max(0, 1 - dToMe / 110);
-    sound.playShot(def.type, volScale);
-
-    // Muzzle flash & dynamic point light illumination
+    sound.playShot(def.type, shooter.isMe ? 1 : Math.max(0, 1 - dToMe / 130));
     shooter.mesh.userData.muzzleFlash.visible = true;
     shooter.muzzleTimer = 0.05;
     if (dToMe < 55) {
@@ -1015,11 +794,7 @@ class EmberDropGame {
       this.muzzleLight.intensity = shooter.isMe ? 5.5 : 3.0;
       this.muzzleLightTimer = 0.055;
     }
-
-    // Minimap gunfire blip for enemies
-    if (!shooter.isMe && dToMe < 95) {
-      this.gunBlips.push({ x: shooter.pos.x, z: shooter.pos.z, life: 1.4 });
-    }
+    if (!shooter.isMe && dToMe < 160) this.gunBlips.push({ x: shooter.pos.x, z: shooter.pos.z, life: 1.4 });
 
     const muzzlePos = new THREE.Vector3(shooter.pos.x, shooter.pos.y + (shooter.crouch ? 0.92 : 1.25), shooter.pos.z);
     const spread = shooter.isMe ? (this.ads ? def.adsSpread : def.spread) : def.spread * (1.25 - shooter.aiSkill * 0.5);
@@ -1033,24 +808,15 @@ class EmberDropGame {
 
       const worldHit = this.world.raycastColliders(origin, sd, def.range);
       const actorHit = this.raycastActors(origin, sd, worldHit.dist, shooter.id);
-
       let endPoint = worldHit.point;
       if (actorHit && (!worldHit.hit || actorHit.dist <= worldHit.dist)) {
         endPoint = actorHit.point;
         const dmgRaw = def.damage * (actorHit.headshot ? def.headshotMult : 1);
         this.spawnBurst(actorHit.point, actorHit.headshot ? 0xff4757 : 0xffb347, actorHit.headshot ? 9 : 4);
-
         if (!fromRemote) {
           this.applyDamage(actorHit.actor, dmgRaw, shooter, def.name, actorHit.headshot);
           if (this.net.isOnline && shooter.isMe && actorHit.actor.isRemote) {
-            this.net.send({
-              t: 'hit',
-              attackerId: shooter.id,
-              targetId: actorHit.actor.id,
-              dmg: dmgRaw,
-              hs: actorHit.headshot,
-              weapon: def.name,
-            });
+            this.net.send({ t: 'hit', attackerId: shooter.id, targetId: actorHit.actor.id, dmg: dmgRaw, hs: actorHit.headshot, weapon: def.name });
           }
         }
       } else if (worldHit.collider && worldHit.collider.destructible) {
@@ -1060,144 +826,81 @@ class EmberDropGame {
       } else if (worldHit.hit) {
         this.spawnBurst(worldHit.point, 0xd8c8a8, 3);
       }
-
       this.spawnTracer(muzzlePos, endPoint, shooter.isMe ? 0xffe48f : 0xffa066);
     }
   }
 
   applyDamage(victim, rawDmg, attacker, weaponName, isHeadshot) {
     if (!victim.alive) return;
-    // Armor/helmet mitigation
     let dmg = rawDmg;
-    if (isHeadshot && victim.helmetLv > 0) {
-      dmg *= 1 - victim.helmetLv * 0.14;
-    } else if (!isHeadshot && victim.armor > 0) {
+    if (isHeadshot && victim.helmetLv > 0) dmg *= 1 - victim.helmetLv * 0.14;
+    else if (!isHeadshot && victim.armor > 0) {
       const absorbed = Math.min(victim.armor, dmg * 0.38);
       victim.armor = Math.max(0, victim.armor - absorbed);
       dmg -= absorbed;
     }
-
     victim.hp = Math.max(0, victim.hp - dmg);
     triggerHitFlash(victim.mesh);
-
-    if (victim.isMe) {
-      this.dmgVigTimer = 0.25;
-      sound.playHurt();
-    }
-
+    if (victim.isMe) { this.dmgVigTimer = 0.25; sound.playHurt(); }
     if (attacker && attacker.isMe) {
       this.myDamage += Math.round(dmg);
       this.hitMarkerTimer = 0.16;
       ui.hitMarker.classList.toggle('hs', isHeadshot);
       sound.playHit(isHeadshot);
-      const numPos = victim.pos.clone();
-      numPos.y += isHeadshot ? 2.1 : 1.5;
-      this.spawnDamageNumber(numPos, dmg, isHeadshot);
+      const np = victim.pos.clone(); np.y += isHeadshot ? 2.1 : 1.5;
+      this.spawnDamageNumber(np, dmg, isHeadshot);
     }
-
-    if (victim.hp <= 0) {
-      this.eliminateActor(victim, attacker, weaponName, isHeadshot);
-    }
+    if (victim.hp <= 0) this.eliminateActor(victim, attacker, weaponName, isHeadshot);
   }
 
   eliminateActor(victim, attacker, weaponName, isHeadshot) {
     if (!victim.alive) return;
-    victim.alive = false;
-    victim.mesh.visible = false;
-
+    victim.alive = false; victim.mesh.visible = false;
     const aliveLeft = this.countAlive();
-    // Drop a loot box where they fell
     if (!victim.inPlane) {
       this.addLootItem(victim.pos.x + 0.6, victim.pos.z, 'medkit', '', 1);
       this.addLootItem(victim.pos.x - 0.6, victim.pos.z, 'gloo', '', 2);
     }
-
     const killerName = attacker ? attacker.name : (weaponName === 'ZONE' ? 'SAFE ZONE' : 'ELIMINATED');
     if (attacker) attacker.kills++;
-    const involvesMe = Boolean(victim.isMe || (attacker && attacker.isMe));
-    this.addKillFeed(killerName, victim.name, weaponName, isHeadshot, involvesMe);
-
+    this.addKillFeed(killerName, victim.name, weaponName, isHeadshot, Boolean(victim.isMe || (attacker && attacker.isMe)));
     if (attacker && attacker.isMe) {
-      this.myKills++;
-      if (isHeadshot) this.myHeadshots++;
+      this.myKills++; if (isHeadshot) this.myHeadshots++;
       sound.playKill();
       ui.killBannerTarget.textContent = victim.name + (isHeadshot ? ' · HEADSHOT!' : '');
-      ui.killBanner.classList.remove('hidden');
-      this.killBannerTimer = 2.0;
+      ui.killBanner.classList.remove('hidden'); this.killBannerTimer = 2.0;
     }
-
-    if (this.net.isHost) {
-      this.net.broadcast({
-        t: 'kill',
-        victimId: victim.id,
-        killerName,
-        weaponName,
-        isHeadshot,
-      });
-    }
-
-    if (victim.isMe) {
-      this.myRank = aliveLeft + 1;
-      this.killerName = killerName;
-      this.endMatch(false);
-    } else if (aliveLeft <= 1) {
-      const me = this.getMe();
-      if (me && me.alive) {
-        this.myRank = 1;
-        this.endMatch(true);
-      }
-    }
+    if (this.net.isHost) this.net.broadcast({ t: 'kill', victimId: victim.id, killerName, weaponName, isHeadshot });
+    if (victim.isMe) { this.myRank = aliveLeft + 1; this.killerName = killerName; this.endMatch(false); }
+    else if (aliveLeft <= 1) { const me = this.getMe(); if (me && me.alive) { this.myRank = 1; this.endMatch(true); } }
   }
 
   endMatch(won) {
-    this.state = 'RESULT';
-    this.firing = false;
-    this.ads = false;
+    this.state = 'RESULT'; this.firing = false; this.ads = false;
     document.exitPointerLock?.();
-    ui.scope.classList.add('hidden');
-    ui.planePrompt.classList.add('hidden');
-    ui.zoneAlert.classList.add('hidden');
-    ui.actionProg.classList.add('hidden');
-    ui.lootPrompt.classList.add('hidden');
-    ui.result.classList.remove('hidden');
+    ui.scope.classList.add('hidden'); ui.planePrompt.classList.add('hidden'); ui.zoneAlert.classList.add('hidden');
+    ui.actionProg.classList.add('hidden'); ui.lootPrompt.classList.add('hidden'); ui.result.classList.remove('hidden');
     ui.resBanner.textContent = won ? 'BOOYAH!' : 'ELIMINATED';
     ui.resBanner.classList.toggle('lost', !won);
     ui.resRank.textContent = `#${this.myRank} OF ${this.actors.size}`;
     ui.resKiller.textContent = won ? 'Last Survivor Standing!' : `Eliminated by ${this.killerName}`;
-    ui.resKills.textContent = this.myKills;
-    ui.resHeadshots.textContent = this.myHeadshots;
-    ui.resDamage.textContent = this.myDamage;
-    ui.resTime.textContent = this.formatTime(this.matchTime);
-    if (won) sound.playBooyah();
-    else sound.playDefeat();
+    ui.resKills.textContent = this.myKills; ui.resHeadshots.textContent = this.myHeadshots;
+    ui.resDamage.textContent = this.myDamage; ui.resTime.textContent = this.formatTime(this.matchTime);
+    if (won) sound.playBooyah(); else sound.playDefeat();
   }
 
-  countAlive() {
-    let n = 0;
-    for (const a of this.actors.values()) if (a.alive) n++;
-    return n;
-  }
-
-  formatTime(sec) {
-    const s = Math.max(0, Math.ceil(sec));
-    const m = Math.floor(s / 60);
-    const r = s % 60;
-    return `${m}:${r < 10 ? '0' : ''}${r}`;
-  }
+  countAlive() { let n = 0; for (const a of this.actors.values()) if (a.alive) n++; return n; }
+  formatTime(sec) { const s = Math.max(0, Math.ceil(sec)); return `${Math.floor(s / 60)}:${s % 60 < 10 ? '0' : ''}${s % 60}`; }
 
   updateZone(dt) {
     const z = this.zone;
     const p = ZONE_PHASES[Math.min(z.phase, ZONE_PHASES.length - 1)];
     z.dps = p.dps;
-
     if (!z.shrinking) {
       z.timer -= dt;
       if (z.timer <= 0) {
-        z.shrinking = true;
-        z.timer = p.shrink;
-        z.startCx = z.cx;
-        z.startCz = z.cz;
-        z.startRadius = z.currentRadius;
+        z.shrinking = true; z.timer = p.shrink;
+        z.startCx = z.cx; z.startCz = z.cz; z.startRadius = z.currentRadius;
       }
     } else {
       z.timer -= dt;
@@ -1208,8 +911,7 @@ class EmberDropGame {
       if (z.timer <= 0) {
         z.phase = Math.min(z.phase + 1, ZONE_PHASES.length - 1);
         const np = ZONE_PHASES[z.phase];
-        z.shrinking = false;
-        z.timer = np.wait;
+        z.shrinking = false; z.timer = np.wait;
         const shiftMax = Math.max(0, z.currentRadius - np.targetRadius) * 0.45;
         const ang = Math.random() * Math.PI * 2;
         z.nextCx = z.cx + Math.cos(ang) * shiftMax * Math.random();
@@ -1217,19 +919,12 @@ class EmberDropGame {
         z.nextRadius = np.targetRadius;
       }
     }
-
     this.world.updateZoneVisuals(dt, z);
-
-    // Apply zone DPS (host/solo authoritative)
     const isAuth = !this.net.isOnline || this.net.isHost;
     for (const a of this.actors.values()) {
       if (!a.alive || a.inPlane || a.dropping) continue;
-      const dist = Math.hypot(a.pos.x - z.cx, a.pos.z - z.cz);
-      const outside = dist > z.currentRadius;
-      if (a.isMe) {
-        ui.zoneVig.classList.toggle('hidden', !outside);
-        ui.zoneAlert.classList.toggle('hidden', !outside);
-      }
+      const outside = Math.hypot(a.pos.x - z.cx, a.pos.z - z.cz) > z.currentRadius;
+      if (a.isMe) { ui.zoneVig.classList.toggle('hidden', !outside); ui.zoneAlert.classList.toggle('hidden', !outside); }
       if (outside && (isAuth || a.isMe)) {
         a.hp = Math.max(0, a.hp - z.dps * dt);
         if (a.hp <= 0) this.eliminateActor(a, null, 'ZONE', false);
@@ -1242,245 +937,144 @@ class EmberDropGame {
     const t = Math.min(1, this.plane.t);
     const px = THREE.MathUtils.lerp(this.plane.startX, this.plane.endX, t);
     const pz = THREE.MathUtils.lerp(this.plane.startZ, this.plane.endZ, t);
-    const py = 78;
+    const py = 132;
     this.world.planeGroup.position.set(px, py, pz);
-    const heading = Math.atan2(-(this.plane.endX - this.plane.startX), -(this.plane.endZ - this.plane.startZ));
-    this.world.planeGroup.rotation.y = heading;
+    this.world.planeGroup.rotation.y = Math.atan2(-(this.plane.endX - this.plane.startX), -(this.plane.endZ - this.plane.startZ));
 
-    // Auto-drop bots at their planned moment
-    const isAuth = !this.net.isOnline || this.net.isHost;
-    if (isAuth) {
+    if (!this.net.isOnline || this.net.isHost) {
       for (const a of this.actors.values()) {
         if (a.isBot && a.inPlane && t >= a.aiDropAt) {
-          a.inPlane = false;
-          a.dropping = true;
-          a.mesh.visible = true;
-          a.pos.set(px + (Math.random() - 0.5) * 6, py - 2, pz + (Math.random() - 0.5) * 6);
-          a.vel.set((Math.random() - 0.5) * 14, -7, (Math.random() - 0.5) * 14);
+          a.inPlane = false; a.dropping = true; a.mesh.visible = true;
+          a.pos.set(px + (Math.random() - 0.5) * 14, py - 2, pz + (Math.random() - 0.5) * 14);
+          a.vel.set((Math.random() - 0.5) * 26, -12, (Math.random() - 0.5) * 26);
         }
       }
     }
-
-    // Force-drop player at end of flight
     if (this.state === 'PLANE') {
       ui.planeAlt.textContent = `ALT: ${Math.round(py)}m · OVER ${getNearestPOI(px, pz)}`;
       if (t >= 0.96) this.jumpFromPlane();
     }
-
-    if (t >= 1) {
-      this.world.planeGroup.visible = false;
-    }
+    if (t >= 1) this.world.planeGroup.visible = false;
   }
 
   updatePlayer(dt) {
     const me = this.getMe();
     if (!me || !me.alive || me.inPlane) return;
-
-    // Movement input
-    let ix = this.touchMoveVec.x;
-    let iz = this.touchMoveVec.y;
+    let ix = this.touchMoveVec.x, iz = this.touchMoveVec.y;
     if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) iz -= 1;
     if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) iz += 1;
     if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) ix -= 1;
     if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) ix += 1;
-
     const len = Math.hypot(ix, iz);
     if (len > 1) { ix /= len; iz /= len; }
 
-    const fwdX = -Math.sin(this.yaw);
-    const fwdZ = -Math.cos(this.yaw);
-    const rightX = Math.cos(this.yaw);
-    const rightZ = -Math.sin(this.yaw);
-
-    const moveX = rightX * ix - fwdX * iz;
-    const moveZ = rightZ * ix - fwdZ * iz;
+    const moveX = Math.cos(this.yaw) * ix + Math.sin(this.yaw) * iz;
+    const moveZ = -Math.sin(this.yaw) * ix + Math.cos(this.yaw) * iz;
 
     if (me.dropping) {
-      me.pos.x += moveX * 19 * dt;
-      me.pos.z += moveZ * 19 * dt;
-      me.pos.y -= 13 * dt;
+      me.pos.x += moveX * 32 * dt;
+      me.pos.z += moveZ * 32 * dt;
+      me.pos.y -= 20 * dt;
       me.yaw = this.yaw;
       const gy = getTerrainHeight(me.pos.x, me.pos.z);
       if (me.pos.y <= gy) {
-        me.pos.y = gy;
-        me.dropping = false;
-        me.grounded = true;
-        this.state = 'PLAYING';
-        this.pitch = -0.05;
-        sound.playFootstep();
+        me.pos.y = gy; me.dropping = false; me.grounded = true;
+        this.state = 'PLAYING'; this.pitch = -0.05; sound.playFootstep();
       }
-      me.mesh.position.copy(me.pos);
-      me.mesh.rotation.y = me.yaw;
+      me.mesh.position.copy(me.pos); me.mesh.rotation.y = me.yaw;
       animateCharacter(me.mesh, dt, { dropping: true });
       return;
     }
 
     const sprinting = (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight')) && !this.ads && !me.crouch && iz < -0.1;
-    const baseSpeed = me.healTimer > 0 ? 3.2 : me.crouch ? 4.4 : this.ads ? 5.2 : sprinting ? 9.8 : 7.6;
-
+    const baseSpeed = me.healTimer > 0 ? 3.8 : me.crouch ? 5.2 : this.ads ? 6.0 : sprinting ? 13.5 : 9.8;
     me.pos.x += moveX * baseSpeed * dt;
     me.pos.z += moveZ * baseSpeed * dt;
 
-    // Jump
-    if (this.keys.has('Space') && me.grounded) {
-      me.vel.y = 9.4;
-      me.grounded = false;
-      me.crouch = false;
-    }
-
-    // Gravity & terrain grounding
+    if (this.keys.has('Space') && me.grounded) { me.vel.y = 9.4; me.grounded = false; me.crouch = false; }
     me.vel.y -= GRAVITY * dt;
     me.pos.y += me.vel.y * dt;
-
     const gy = getTerrainHeight(me.pos.x, me.pos.z);
-    if (me.pos.y <= gy) {
-      me.pos.y = gy;
-      me.vel.y = 0;
-      me.grounded = true;
-    }
+    if (me.pos.y <= gy) { me.pos.y = gy; me.vel.y = 0; me.grounded = true; }
 
     this.world.resolveMovement(me.pos, PLAYER_RADIUS, me.crouch ? CROUCH_HEIGHT : PLAYER_HEIGHT);
-    me.yaw = this.yaw;
-    me.mesh.position.copy(me.pos);
-    me.mesh.rotation.y = me.yaw;
-
+    me.yaw = this.yaw; me.mesh.position.copy(me.pos); me.mesh.rotation.y = me.yaw;
     const speed = Math.hypot(moveX, moveZ) * baseSpeed;
     animateCharacter(me.mesh, dt, { speed, crouch: me.crouch });
 
-    // Footstep SFX
     if (me.grounded && speed > 2) {
       this.footstepTimer -= dt * (sprinting ? 1.35 : 1);
-      if (this.footstepTimer <= 0) {
-        sound.playFootstep();
-        this.footstepTimer = 0.34;
-      }
+      if (this.footstepTimer <= 0) { sound.playFootstep(); this.footstepTimer = 0.34; }
     }
 
-    // Auto-loot (ammo, medkits, gloo, armor, empty gun slot)
     let promptTxt = '';
     for (const item of [...this.loot]) {
-      const d = Math.hypot(item.x - me.pos.x, item.z - me.pos.z);
-      if (d < 2.2) {
-        if (item.kind === 'medkit' && me.medkits < 8) {
-          me.medkits++;
-          this.removeLoot(item);
-          sound.playPickup();
-        } else if (item.kind === 'gloo' && me.gloo < 10) {
-          me.gloo += item.value;
-          this.removeLoot(item);
-          sound.playPickup();
-        } else if (item.kind === 'vest' && item.value > me.vestLv) {
-          me.vestLv = item.value;
-          me.armor = Math.min(PLAYER_MAX_ARMOR, 35 * item.value);
-          this.removeLoot(item);
-          sound.playPickup();
-        } else if (item.kind === 'helmet' && item.value > me.helmetLv) {
-          me.helmetLv = item.value;
-          this.removeLoot(item);
-          sound.playPickup();
-        } else if (item.kind === 'weapon') {
+      if (Math.hypot(item.x - me.pos.x, item.z - me.pos.z) < 2.5) {
+        if (item.kind === 'medkit' && me.medkits < 8) { me.medkits++; this.removeLoot(item); sound.playPickup(); }
+        else if (item.kind === 'gloo' && me.gloo < 10) { me.gloo += item.value; this.removeLoot(item); sound.playPickup(); }
+        else if (item.kind === 'vest' && item.value > me.vestLv) { me.vestLv = item.value; me.armor = Math.min(PLAYER_MAX_ARMOR, 35 * item.value); this.removeLoot(item); sound.playPickup(); }
+        else if (item.kind === 'helmet' && item.value > me.helmetLv) { me.helmetLv = item.value; this.removeLoot(item); sound.playPickup(); }
+        else if (item.kind === 'weapon') {
           if (!me.slots[0] || !me.slots[1]) {
             const idx = !me.slots[0] ? 0 : 1;
             const def = WEAPONS[item.weaponId];
             me.slots[idx] = { weaponId: def.id, mag: def.magSize, reserve: def.reserveStart };
-            if (me.activeSlot === 2) {
-              me.activeSlot = idx;
-              setCharacterWeapon(me.mesh, def.id);
-            }
-            this.removeLoot(item);
-            sound.playPickup();
-          } else {
-            promptTxt = `Press [E] to swap → ${WEAPONS[item.weaponId].name}`;
-          }
+            if (me.activeSlot === 2) { me.activeSlot = idx; setCharacterWeapon(me.mesh, def.id); }
+            this.removeLoot(item); sound.playPickup();
+          } else { promptTxt = `Press [E] to swap → ${WEAPONS[item.weaponId].name}`; }
         }
       }
     }
     ui.lootPrompt.textContent = promptTxt;
     ui.lootPrompt.classList.toggle('hidden', !promptTxt);
 
-    // Reload timer
     if (me.reloadTimer > 0) {
       me.reloadTimer -= dt;
-      const pct = 100 * (1 - Math.max(0, me.reloadTimer) / me.reloadTotal);
-      ui.actionProg.classList.remove('hidden');
-      ui.actionLabel.textContent = 'RELOADING...';
-      ui.actionFill.style.width = `${pct}%`;
+      ui.actionProg.classList.remove('hidden'); ui.actionLabel.textContent = 'RELOADING...';
+      ui.actionFill.style.width = `${100 * (1 - Math.max(0, me.reloadTimer) / me.reloadTotal)}%`;
       if (me.reloadTimer <= 0) {
         const slot = this.getActiveWeapon(me);
         if (slot) {
-          const def = WEAPONS[slot.weaponId];
-          const need = def.magSize - slot.mag;
-          const take = Math.min(need, slot.reserve);
-          slot.mag += take;
-          slot.reserve -= take;
+          const take = Math.min(WEAPONS[slot.weaponId].magSize - slot.mag, slot.reserve);
+          slot.mag += take; slot.reserve -= take;
         }
         ui.actionProg.classList.add('hidden');
       }
     } else if (me.healTimer > 0) {
       me.healTimer -= dt;
-      const pct = 100 * (1 - Math.max(0, me.healTimer) / 2.6);
-      ui.actionProg.classList.remove('hidden');
-      ui.actionLabel.textContent = 'USING MEDKIT...';
-      ui.actionFill.style.width = `${pct}%`;
+      ui.actionProg.classList.remove('hidden'); ui.actionLabel.textContent = 'USING MEDKIT...';
+      ui.actionFill.style.width = `${100 * (1 - Math.max(0, me.healTimer) / 2.6)}%`;
       if (me.healTimer <= 0) {
         me.medkits = Math.max(0, me.medkits - 1);
         me.hp = Math.min(PLAYER_MAX_HP, me.hp + 95);
-        this.healVigTimer = 0.5;
-        sound.playHeal();
+        this.healVigTimer = 0.5; sound.playHeal();
         ui.actionProg.classList.add('hidden');
       }
-    } else {
-      ui.actionProg.classList.add('hidden');
-    }
+    } else { ui.actionProg.classList.add('hidden'); }
 
-    // Firing
     me.fireCd = Math.max(0, me.fireCd - dt);
     const active = this.getActiveWeapon(me);
     if (this.firing && active && me.fireCd <= 0 && me.reloadTimer <= 0) {
       const def = WEAPONS[active.weaponId];
       if (active.mag > 0) {
-        active.mag--;
-        me.fireCd = 1 / def.fireRate;
-        me.healTimer = 0;
-
-        // Third-person parallax fix: raycast from camera through crosshair first
+        active.mag--; me.fireCd = 1 / def.fireRate; me.healTimer = 0;
         this.camera.getWorldDirection(this._camDir);
         const camOrigin = this.camera.position.clone();
         const worldCheck = this.world.raycastColliders(camOrigin, this._camDir, def.range);
         const actorCheck = this.raycastActors(camOrigin, this._camDir, worldCheck.dist, me.id);
         const aimPt = actorCheck ? actorCheck.point : worldCheck.point;
-
         const shotOrigin = new THREE.Vector3(me.pos.x, me.pos.y + (me.crouch ? 0.98 : 1.38), me.pos.z);
         const shotDir = aimPt.clone().sub(shotOrigin).normalize();
-
         this.fireWeapon(me, shotOrigin, shotDir, active.weaponId, false);
-        if (this.net.isOnline) {
-          this.net.send({
-            t: 'shoot', id: me.id,
-            ox: shotOrigin.x, oy: shotOrigin.y, oz: shotOrigin.z,
-            dx: shotDir.x, dy: shotDir.y, dz: shotDir.z,
-            w: active.weaponId,
-          });
-        }
-
-        this.recoilPitch += def.recoil;
-        this.pitch = Math.min(0.68, this.pitch + def.recoil * 0.65);
+        if (this.net.isOnline) this.net.send({ t: 'shoot', id: me.id, ox: shotOrigin.x, oy: shotOrigin.y, oz: shotOrigin.z, dx: shotDir.x, dy: shotDir.y, dz: shotDir.z, w: active.weaponId });
+        this.recoilPitch += def.recoil; this.pitch = Math.min(0.68, this.pitch + def.recoil * 0.65);
         this.crosshairBloom = Math.min(18, this.crosshairBloom + 5);
-
         if (active.mag === 0) this.startReload();
         if (!def.auto) this.firing = false;
-      } else {
-        this.startReload();
-      }
+      } else this.startReload();
     }
 
-    // Muzzle flash timer
-    if (me.muzzleTimer > 0) {
-      me.muzzleTimer -= dt;
-      if (me.muzzleTimer <= 0) me.mesh.userData.muzzleFlash.visible = false;
-    }
-
-    // Sniper scope overlay
+    if (me.muzzleTimer > 0) { me.muzzleTimer -= dt; if (me.muzzleTimer <= 0) me.mesh.userData.muzzleFlash.visible = false; }
     const scoped = Boolean(this.ads && active && WEAPONS[active.weaponId].scoped);
     ui.scope.classList.toggle('hidden', !scoped);
     ui.crosshair.classList.toggle('hidden', scoped);
@@ -1489,291 +1083,166 @@ class EmberDropGame {
   updateBots(dt) {
     if (this.net.isOnline && !this.net.isHost) return;
     const z = this.zone;
-
     for (const bot of this.actors.values()) {
       if (!bot.isBot || !bot.alive || bot.inPlane) continue;
-
       if (bot.dropping) {
-        bot.pos.x += bot.vel.x * dt;
-        bot.pos.y -= 13 * dt;
-        bot.pos.z += bot.vel.z * dt;
+        bot.pos.x += bot.vel.x * dt; bot.pos.y -= 18 * dt; bot.pos.z += bot.vel.z * dt;
         const gy = getTerrainHeight(bot.pos.x, bot.pos.z);
-        if (bot.pos.y <= gy) {
-          bot.pos.y = gy;
-          bot.dropping = false;
-          bot.grounded = true;
-          bot.vel.set(0, 0, 0);
-        }
+        if (bot.pos.y <= gy) { bot.pos.y = gy; bot.dropping = false; bot.grounded = true; bot.vel.set(0, 0, 0); }
         bot.mesh.position.copy(bot.pos);
         animateCharacter(bot.mesh, dt, { dropping: true });
         continue;
       }
-
       bot.fireCd = Math.max(0, bot.fireCd - dt);
       bot.aiGlooCd = Math.max(0, bot.aiGlooCd - dt);
-      if (bot.muzzleTimer > 0) {
-        bot.muzzleTimer -= dt;
-        if (bot.muzzleTimer <= 0) bot.mesh.userData.muzzleFlash.visible = false;
-      }
+      if (bot.muzzleTimer > 0) { bot.muzzleTimer -= dt; if (bot.muzzleTimer <= 0) bot.mesh.userData.muzzleFlash.visible = false; }
 
-      // Decision tick: find nearest visible enemy & move toward safe zone
       bot.aiDecisionTimer -= dt;
       let target = bot.aiTargetId ? this.actors.get(bot.aiTargetId) : null;
       if (!target || !target.alive || target.inPlane || target.dropping) target = null;
-
       if (bot.aiDecisionTimer <= 0) {
         bot.aiDecisionTimer = 0.65 + Math.random() * 0.5;
-        let best = null;
-        let bestD = 72;
+        let best = null, bestD = 140;
         for (const other of this.actors.values()) {
           if (!other.alive || other.inPlane || other.dropping || other.id === bot.id) continue;
           const d = bot.pos.distanceTo(other.pos);
           if (d < bestD) { bestD = d; best = other; }
         }
-        bot.aiTargetId = best ? best.id : null;
-        target = best;
-
-        // Zone pull goal
+        bot.aiTargetId = best ? best.id : null; target = best;
         const dToZone = Math.hypot(bot.pos.x - z.nextCx, bot.pos.z - z.nextCz);
-        if (dToZone > Math.max(8, z.nextRadius * 0.85)) {
+        if (dToZone > Math.max(12, z.nextRadius * 0.85)) {
           const ang = Math.atan2(z.nextCz - bot.pos.z, z.nextCx - bot.pos.x) + (Math.random() - 0.5) * 0.5;
-          bot.aiGoal.set(bot.pos.x + Math.cos(ang) * 28, 0, bot.pos.z + Math.sin(ang) * 28);
+          bot.aiGoal.set(bot.pos.x + Math.cos(ang) * 55, 0, bot.pos.z + Math.sin(ang) * 55);
         } else {
           const ang = Math.random() * Math.PI * 2;
           bot.aiGoal.set(z.nextCx + Math.cos(ang) * Math.random() * z.nextRadius * 0.7, 0, z.nextCz + Math.sin(ang) * Math.random() * z.nextRadius * 0.7);
         }
       }
-
-      // Bot heals if hurt & safe
       if (bot.hp < 85 && bot.medkits > 0 && (!target || bot.pos.distanceTo(target.pos) > 35)) {
-        bot.medkits--;
-        bot.hp = Math.min(PLAYER_MAX_HP, bot.hp + 85);
+        bot.medkits--; bot.hp = Math.min(PLAYER_MAX_HP, bot.hp + 85);
       }
 
       let moveSpeed = 0;
       const distToGoal = Math.hypot(bot.aiGoal.x - bot.pos.x, bot.aiGoal.z - bot.pos.z);
-
       if (target) {
-        const dx = target.pos.x - bot.pos.x;
-        const dz = target.pos.z - bot.pos.z;
+        const dx = target.pos.x - bot.pos.x, dz = target.pos.z - bot.pos.z;
         const dist = Math.hypot(dx, dz);
         bot.yaw = Math.atan2(-dx, -dz);
-
-        // Tactical Gloo Wall when low HP!
-        if (bot.hp < 95 && bot.gloo > 0 && bot.aiGlooCd <= 0 && dist < 38) {
-          bot.gloo--;
-          bot.aiGlooCd = 9;
+        if (bot.hp < 95 && bot.gloo > 0 && bot.aiGlooCd <= 0 && dist < 44) {
+          bot.gloo--; bot.aiGlooCd = 9;
           const gx = bot.pos.x + (dx / Math.max(1, dist)) * 3.4;
           const gz = bot.pos.z + (dz / Math.max(1, dist)) * 3.4;
           this.world.spawnGlooWall(gx, gz, bot.yaw);
           if (this.net.isHost) this.net.broadcast({ t: 'gloo', x: gx, z: gz, yaw: bot.yaw });
         }
-
-        // Strafe in combat
         bot.aiStrafeTimer -= dt;
-        if (bot.aiStrafeTimer <= 0) {
-          bot.aiStrafeTimer = 0.8 + Math.random() * 1.1;
-          bot.aiStrafeDir = -bot.aiStrafeDir;
-        }
-        const rx = -dz / Math.max(0.1, dist);
-        const rz = dx / Math.max(0.1, dist);
-        const adv = dist > 22 ? 0.55 : dist < 9 ? -0.4 : 0;
-        bot.pos.x += (rx * bot.aiStrafeDir * 0.8 + (dx / Math.max(0.1, dist)) * adv) * 5.6 * dt;
-        bot.pos.z += (rz * bot.aiStrafeDir * 0.8 + (dz / Math.max(0.1, dist)) * adv) * 5.6 * dt;
-        moveSpeed = 5.6;
+        if (bot.aiStrafeTimer <= 0) { bot.aiStrafeTimer = 0.8 + Math.random() * 1.1; bot.aiStrafeDir = -bot.aiStrafeDir; }
+        const rx = -dz / Math.max(0.1, dist), rz = dx / Math.max(0.1, dist);
+        const adv = dist > 26 ? 0.55 : dist < 10 ? -0.4 : 0;
+        bot.pos.x += (rx * bot.aiStrafeDir * 0.8 + (dx / Math.max(0.1, dist)) * adv) * 6.5 * dt;
+        bot.pos.z += (rz * bot.aiStrafeDir * 0.8 + (dz / Math.max(0.1, dist)) * adv) * 6.5 * dt;
+        moveSpeed = 6.5;
 
-        // Fire burst if line-of-sight is clear
-        if (bot.fireCd <= 0 && dist < 68) {
+        if (bot.fireCd <= 0 && dist < 85) {
           const origin = new THREE.Vector3(bot.pos.x, bot.pos.y + 1.35, bot.pos.z);
-          const aim = new THREE.Vector3(target.pos.x, target.pos.y + 1.15, target.pos.z);
-          const dir = aim.sub(origin).normalize();
-          const los = this.world.raycastColliders(origin, dir, dist - 0.5);
-          if (!los.hit) {
+          const dir = new THREE.Vector3(target.pos.x, target.pos.y + 1.15, target.pos.z).sub(origin).normalize();
+          if (!this.world.raycastColliders(origin, dir, dist - 0.5).hit) {
             const wId = bot.slots[0]?.weaponId || 'ar';
             bot.fireCd = (1 / WEAPONS[wId].fireRate) * (2.6 - bot.aiSkill * 1.1);
             this.fireWeapon(bot, origin, dir, wId, false);
-            if (this.net.isHost) {
-              this.net.broadcast({
-                t: 'shoot', id: bot.id,
-                ox: origin.x, oy: origin.y, oz: origin.z,
-                dx: dir.x, dy: dir.y, dz: dir.z, w: wId,
-              });
-            }
+            if (this.net.isHost) this.net.broadcast({ t: 'shoot', id: bot.id, ox: origin.x, oy: origin.y, oz: origin.z, dx: dir.x, dy: dir.y, dz: dir.z, w: wId });
           }
         }
       } else if (distToGoal > 3) {
-        const dx = bot.aiGoal.x - bot.pos.x;
-        const dz = bot.aiGoal.z - bot.pos.z;
+        const dx = bot.aiGoal.x - bot.pos.x, dz = bot.aiGoal.z - bot.pos.z;
         bot.yaw = Math.atan2(-dx, -dz);
-        bot.pos.x += (dx / distToGoal) * 6.4 * dt;
-        bot.pos.z += (dz / distToGoal) * 6.4 * dt;
-        moveSpeed = 6.4;
+        bot.pos.x += (dx / distToGoal) * 9.5 * dt;
+        bot.pos.z += (dz / distToGoal) * 9.5 * dt;
+        moveSpeed = 9.5;
       }
 
       bot.pos.y = getTerrainHeight(bot.pos.x, bot.pos.z);
       this.world.resolveMovement(bot.pos, PLAYER_RADIUS, PLAYER_HEIGHT);
-      bot.mesh.position.copy(bot.pos);
-      bot.mesh.rotation.y = bot.yaw;
-      animateCharacter(bot.mesh, dt, {
-        speed: moveSpeed,
-        camera: this.camera,
-        hpRatio: bot.hp / PLAYER_MAX_HP,
-        showBar: true,
-      });
+      bot.mesh.position.copy(bot.pos); bot.mesh.rotation.y = bot.yaw;
+      animateCharacter(bot.mesh, dt, { speed: moveSpeed, camera: this.camera, hpRatio: bot.hp / PLAYER_MAX_HP, showBar: true });
     }
   }
 
   updateRemoteActors(dt) {
     for (const a of this.actors.values()) {
       if (!a.isRemote || !a.alive) continue;
-      if (a.muzzleTimer > 0) {
-        a.muzzleTimer -= dt;
-        if (a.muzzleTimer <= 0) a.mesh.userData.muzzleFlash.visible = false;
-      }
+      if (a.muzzleTimer > 0) { a.muzzleTimer -= dt; if (a.muzzleTimer <= 0) a.mesh.userData.muzzleFlash.visible = false; }
       const prev = a.pos.clone();
       a.pos.lerp(a.targetPos, Math.min(1, dt * 14));
-      a.yaw = a.targetYaw;
-      a.mesh.position.copy(a.pos);
-      a.mesh.rotation.y = a.yaw;
-      a.mesh.visible = !a.inPlane;
-      const spd = a.pos.distanceTo(prev) / Math.max(0.001, dt);
+      a.yaw = a.targetYaw; a.mesh.position.copy(a.pos); a.mesh.rotation.y = a.yaw; a.mesh.visible = !a.inPlane;
       animateCharacter(a.mesh, dt, {
-        speed: spd,
-        crouch: a.crouch,
-        dropping: a.dropping,
-        camera: this.camera,
-        hpRatio: a.hp / PLAYER_MAX_HP,
-        showBar: true,
+        speed: a.pos.distanceTo(prev) / Math.max(0.001, dt),
+        crouch: a.crouch, dropping: a.dropping, camera: this.camera, hpRatio: a.hp / PLAYER_MAX_HP, showBar: true,
       });
     }
   }
 
   updateCamera(dt) {
     if (this.state === 'LOBBY') {
-      const ang = this.elapsed * 0.22;
-      const lx = this.lobbyAvatar.position.x;
-      const ly = this.lobbyAvatar.position.y;
-      const lz = this.lobbyAvatar.position.z;
-      this.camera.position.set(lx + Math.sin(ang) * 4.8, ly + 2.15, lz + Math.cos(ang) * 4.8);
-      this.camera.lookAt(lx, ly + 1.25, lz);
+      const ang = this.elapsed * 0.2;
+      const lx = this.lobbyAvatar.position.x, ly = this.lobbyAvatar.position.y, lz = this.lobbyAvatar.position.z;
+      this.camera.position.set(lx + Math.sin(ang) * 5.2, ly + 2.2, lz + Math.cos(ang) * 5.2);
+      this.camera.lookAt(lx, ly + 1.35, lz);
       this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, 54, dt * 5);
       this.camera.updateProjectionMatrix();
       return;
     }
-
     if (this.state === 'PLANE') {
       const p = this.world.planeGroup.position;
-      this.camera.position.set(p.x - Math.sin(this.yaw) * 24, p.y + 16, p.z - Math.cos(this.yaw) * 24);
-      this.camera.lookAt(p.x, p.y - 6, p.z);
+      this.camera.position.set(p.x - Math.sin(this.yaw) * 32, p.y + 22, p.z - Math.cos(this.yaw) * 32);
+      this.camera.lookAt(p.x, p.y - 8, p.z);
       return;
     }
-
     const me = this.getMe();
     if (!me) return;
-
     const active = this.getActiveWeapon(me);
     const targetFov = this.ads && active ? WEAPONS[active.weaponId].adsFov : 64;
     this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, targetFov, Math.min(1, dt * 12));
     this.camera.updateProjectionMatrix();
 
     const eyeY = me.pos.y + (me.crouch ? 1.22 : 1.62);
-    const dist = me.dropping ? 7.8 : this.ads ? 2.2 : 4.6;
+    const dist = me.dropping ? 8.5 : this.ads ? 2.2 : 4.6;
     const shoulder = me.dropping ? 0 : this.ads ? 0.55 : 0.72;
-
-    const rightX = Math.cos(this.yaw);
-    const rightZ = -Math.sin(this.yaw);
-    const target = this._v1.set(me.pos.x + rightX * shoulder, eyeY, me.pos.z + rightZ * shoulder);
-
-    const lookDir = this._v2.set(
-      -Math.sin(this.yaw) * Math.cos(this.pitch),
-      Math.sin(this.pitch),
-      -Math.cos(this.yaw) * Math.cos(this.pitch)
-    );
-
+    const target = this._v1.set(me.pos.x + Math.cos(this.yaw) * shoulder, eyeY, me.pos.z - Math.sin(this.yaw) * shoulder);
+    const lookDir = this._v2.set(-Math.sin(this.yaw) * Math.cos(this.pitch), Math.sin(this.pitch), -Math.cos(this.yaw) * Math.cos(this.pitch));
     const desiredPos = this._v3.copy(target).addScaledVector(lookDir, -dist);
-    // Keep camera above terrain & out of solid walls
     const backDir = lookDir.clone().negate();
     const hit = this.world.raycastColliders(target, backDir, dist);
-    if (hit.hit) {
-      desiredPos.copy(target).addScaledVector(backDir, Math.max(0.7, hit.dist - 0.35));
-    }
-    const camGround = getTerrainHeight(desiredPos.x, desiredPos.z) + 0.55;
-    if (desiredPos.y < camGround) desiredPos.y = camGround;
-
+    if (hit.hit) desiredPos.copy(target).addScaledVector(backDir, Math.max(0.7, hit.dist - 0.35));
+    if (desiredPos.y < 0.55) desiredPos.y = 0.55;
     this.camera.position.lerp(desiredPos, Math.min(1, dt * 18));
     this.camera.lookAt(target.clone().addScaledVector(lookDir, 45));
   }
 
   updateFX(dt) {
-    // Rotate floating loot
     for (const item of this.loot) {
       item.mesh.rotation.y += dt * 1.4;
       item.mesh.position.y = item.y + Math.sin(this.elapsed * 2.5 + item.id) * 0.09;
     }
-
-    // Bullet tracers
     for (let i = this.tracers.length - 1; i >= 0; i--) {
-      const tr = this.tracers[i];
-      tr.life -= dt;
+      const tr = this.tracers[i]; tr.life -= dt;
       tr.line.material.opacity = Math.max(0, tr.life / tr.maxLife);
-      if (tr.life <= 0) {
-        this.scene.remove(tr.line);
-        tr.line.geometry.dispose();
-        tr.line.material.dispose();
-        this.tracers.splice(i, 1);
-      }
+      if (tr.life <= 0) { this.scene.remove(tr.line); tr.line.geometry.dispose(); tr.line.material.dispose(); this.tracers.splice(i, 1); }
     }
-
-    // Particles
     for (let i = this.particles.length - 1; i >= 0; i--) {
-      const p = this.particles[i];
-      p.life -= dt;
-      p.vel.y -= 18 * dt;
+      const p = this.particles[i]; p.life -= dt; p.vel.y -= 18 * dt;
       p.mesh.position.addScaledVector(p.vel, dt);
       p.mesh.material.opacity = Math.max(0, p.life / p.maxLife);
-      if (p.life <= 0) {
-        this.scene.remove(p.mesh);
-        p.mesh.geometry.dispose();
-        p.mesh.material.dispose();
-        this.particles.splice(i, 1);
-      }
+      if (p.life <= 0) { this.scene.remove(p.mesh); p.mesh.geometry.dispose(); p.mesh.material.dispose(); this.particles.splice(i, 1); }
     }
-
-    // Gunfire minimap blips
     for (let i = this.gunBlips.length - 1; i >= 0; i--) {
-      this.gunBlips[i].life -= dt;
-      if (this.gunBlips[i].life <= 0) this.gunBlips.splice(i, 1);
+      this.gunBlips[i].life -= dt; if (this.gunBlips[i].life <= 0) this.gunBlips.splice(i, 1);
     }
-
-    if (this.muzzleLightTimer > 0) {
-      this.muzzleLightTimer -= dt;
-      if (this.muzzleLightTimer <= 0) this.muzzleLight.intensity = 0;
-    }
-
-    // Hit marker & screen vignettes
-    if (this.hitMarkerTimer > 0) {
-      this.hitMarkerTimer -= dt;
-      ui.hitMarker.classList.remove('hidden');
-    } else {
-      ui.hitMarker.classList.add('hidden');
-    }
-    if (this.dmgVigTimer > 0) {
-      this.dmgVigTimer -= dt;
-      ui.dmgVig.classList.remove('hidden');
-    } else {
-      ui.dmgVig.classList.add('hidden');
-    }
-    if (this.healVigTimer > 0) {
-      this.healVigTimer -= dt;
-      ui.healVig.classList.remove('hidden');
-    } else {
-      ui.healVig.classList.add('hidden');
-    }
-    if (this.killBannerTimer > 0) {
-      this.killBannerTimer -= dt;
-      if (this.killBannerTimer <= 0) ui.killBanner.classList.add('hidden');
-    }
-
+    if (this.muzzleLightTimer > 0) { this.muzzleLightTimer -= dt; if (this.muzzleLightTimer <= 0) this.muzzleLight.intensity = 0; }
+    ui.hitMarker.classList.toggle('hidden', this.hitMarkerTimer <= 0); if (this.hitMarkerTimer > 0) this.hitMarkerTimer -= dt;
+    ui.dmgVig.classList.toggle('hidden', this.dmgVigTimer <= 0); if (this.dmgVigTimer > 0) this.dmgVigTimer -= dt;
+    ui.healVig.classList.toggle('hidden', this.healVigTimer <= 0); if (this.healVigTimer > 0) this.healVigTimer -= dt;
+    if (this.killBannerTimer > 0) { this.killBannerTimer -= dt; if (this.killBannerTimer <= 0) ui.killBanner.classList.add('hidden'); }
     this.crosshairBloom = Math.max(0, this.crosshairBloom - dt * 28);
     ui.crosshair.style.setProperty('--gap', `${(this.ads ? 4 : 7) + this.crosshairBloom}px`);
   }
@@ -1781,7 +1250,6 @@ class EmberDropGame {
   updateHUD() {
     const me = this.getMe();
     if (!me) return;
-
     ui.alive.textContent = this.countAlive();
     ui.kills.textContent = this.myKills;
     ui.zoneLabel.textContent = `ZONE ${this.zone.phase + 1}${this.zone.shrinking ? ' »' : ''}`;
@@ -1794,15 +1262,11 @@ class EmberDropGame {
     ui.hpNum.textContent = Math.ceil(me.hp);
     ui.armorFill.style.width = `${(me.armor / PLAYER_MAX_ARMOR) * 100}%`;
     ui.armorNum.textContent = Math.ceil(me.armor);
-
     ui.medkits.textContent = me.medkits;
     ui.gloo.textContent = me.gloo;
-    ui.helmet.textContent = `H${me.helmetLv}`;
-    ui.helmet.classList.toggle('has', me.helmetLv > 0);
-    ui.vest.textContent = `V${me.vestLv}`;
-    ui.vest.classList.toggle('has', me.vestLv > 0);
+    ui.helmet.textContent = `H${me.helmetLv}`; ui.helmet.classList.toggle('has', me.helmetLv > 0);
+    ui.vest.textContent = `V${me.vestLv}`; ui.vest.classList.toggle('has', me.vestLv > 0);
 
-    // Weapon slots (rebuild only when slots or active weapon change so clicks always register!)
     const sig = me.activeSlot + ':' + me.slots.map((s) => (s ? s.weaponId : '-')).join(',');
     if (sig !== this.lastWeaponSig) {
       this.lastWeaponSig = sig;
@@ -1824,7 +1288,6 @@ class EmberDropGame {
     const active = this.getActiveWeapon(me);
     ui.ammoMag.textContent = active ? active.mag : '-';
     ui.ammoReserve.textContent = active ? active.reserve : '-';
-
     this.drawMinimap(me);
   }
 
@@ -1835,115 +1298,50 @@ class EmberDropGame {
     const toX = (wx) => (wx + HALF_WORLD) * scale;
     const toY = (wz) => (wz + HALF_WORLD) * scale;
 
-    ctx.fillStyle = '#2f3d32';
-    ctx.fillRect(0, 0, W, W);
+    if (this.world.mapTiles?.minimapCanvas) ctx.drawImage(this.world.mapTiles.minimapCanvas, 0, 0, W, W);
+    else { ctx.fillStyle = '#24302a'; ctx.fillRect(0, 0, W, W); }
 
-    // Cubbon Park lush green zone
-    ctx.fillStyle = '#3d6e35';
-    ctx.beginPath();
-    ctx.arc(toX(0), toY(6), 28 * scale, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Ulsoor Lake ellipse
-    ctx.fillStyle = '#187296';
-    ctx.beginPath();
-    ctx.ellipse(toX(ULSOOR_LAKE.cx), toY(ULSOOR_LAKE.cz), ULSOOR_LAKE.rx * scale, ULSOOR_LAKE.rz * scale, 0, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Arterial roads
-    ctx.fillStyle = '#474c54';
-    for (const r of this.world.roads) {
-      ctx.fillRect(toX(r.x - r.w / 2), toY(r.z - r.d / 2), Math.max(2, r.w * scale), Math.max(2, r.d * scale));
-    }
-
-    // Elevated Namma Metro Purple Line
-    ctx.strokeStyle = '#9333ea';
-    ctx.lineWidth = 2.5;
-    ctx.beginPath();
-    ctx.moveTo(toX(this.world.metroLine.x), toY(this.world.metroLine.z1));
-    ctx.lineTo(toX(this.world.metroLine.x), toY(this.world.metroLine.z2));
-    ctx.stroke();
-
-    // Buildings
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.14)'; ctx.fillRect(0, 0, W, W);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.18)';
     for (const b of this.world.buildingFootprints) {
-      ctx.fillStyle = b.color || 'rgba(220, 210, 190, 0.78)';
-      ctx.fillRect(toX(b.x - b.w / 2), toY(b.z - b.d / 2), Math.max(2, b.w * scale), Math.max(2, b.d * scale));
+      ctx.fillRect(toX(b.x - b.w / 2), toY(b.z - b.d / 2), Math.max(1.5, b.w * scale), Math.max(1.5, b.d * scale));
     }
 
-    // POI labels
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.78)';
-    ctx.font = 'bold 6.5px sans-serif';
-    ctx.textAlign = 'center';
-    for (const p of POIS) {
-      ctx.fillText(p.name.split(' ')[0], toX(p.x), toY(p.z) - 3);
-    }
+    ctx.fillStyle = '#fff5d6'; ctx.font = 'bold 6.5px sans-serif'; ctx.textAlign = 'center';
+    for (const p of POIS) ctx.fillText(p.name.split(' ')[0], toX(p.x), toY(p.z) - 2);
 
-    // Safe Zone wall
-    ctx.strokeStyle = '#38bdf8';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.arc(toX(this.zone.cx), toY(this.zone.cz), Math.max(1, this.zone.currentRadius * scale), 0, Math.PI * 2);
-    ctx.stroke();
+    ctx.strokeStyle = '#38bdf8'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(toX(this.zone.cx), toY(this.zone.cz), Math.max(1, this.zone.currentRadius * scale), 0, Math.PI * 2); ctx.stroke();
 
-    // Next safe zone
     if (this.zone.nextRadius > 1) {
-      ctx.strokeStyle = 'rgba(255,255,255,0.85)';
-      ctx.lineWidth = 1;
-      ctx.setLineDash([3, 3]);
-      ctx.beginPath();
-      ctx.arc(toX(this.zone.nextCx), toY(this.zone.nextCz), this.zone.nextRadius * scale, 0, Math.PI * 2);
-      ctx.stroke();
+      ctx.strokeStyle = 'rgba(255,255,255,0.85)'; ctx.lineWidth = 1; ctx.setLineDash([3, 3]);
+      ctx.beginPath(); ctx.arc(toX(this.zone.nextCx), toY(this.zone.nextCz), this.zone.nextRadius * scale, 0, Math.PI * 2); ctx.stroke();
       ctx.setLineDash([]);
     }
 
-    // Gunfire red blips
     for (const b of this.gunBlips) {
       ctx.fillStyle = `rgba(255, 60, 70, ${Math.min(1, b.life)})`;
-      ctx.beginPath();
-      ctx.arc(toX(b.x), toY(b.z), 3.2, 0, Math.PI * 2);
-      ctx.fill();
+      ctx.beginPath(); ctx.arc(toX(b.x), toY(b.z), 3.2, 0, Math.PI * 2); ctx.fill();
     }
 
-    // Plane icon while flying
     if (this.world.planeGroup.visible) {
       const pp = this.world.planeGroup.position;
-      ctx.fillStyle = '#ffbf3f';
-      ctx.beginPath();
-      ctx.arc(toX(pp.x), toY(pp.z), 3.5, 0, Math.PI * 2);
-      ctx.fill();
+      ctx.fillStyle = '#ffbf3f'; ctx.beginPath(); ctx.arc(toX(pp.x), toY(pp.z), 3.5, 0, Math.PI * 2); ctx.fill();
     }
 
-    // Player arrow
-    const px = toX(me.pos.x);
-    const py = toY(me.pos.z);
-    ctx.save();
-    ctx.translate(px, py);
-    ctx.rotate(-this.yaw);
+    ctx.save(); ctx.translate(toX(me.pos.x), toY(me.pos.z)); ctx.rotate(-this.yaw);
     ctx.fillStyle = '#ffbf3f';
-    ctx.beginPath();
-    ctx.moveTo(0, -6);
-    ctx.lineTo(4.2, 4.5);
-    ctx.lineTo(0, 2);
-    ctx.lineTo(-4.2, 4.5);
-    ctx.closePath();
-    ctx.fill();
+    ctx.beginPath(); ctx.moveTo(0, -6); ctx.lineTo(4.2, 4.5); ctx.lineTo(0, 2); ctx.lineTo(-4.2, 4.5); ctx.closePath(); ctx.fill();
     ctx.restore();
   }
 
-  // Handle incoming WebRTC messages
   handleNetMessage(msg, fromId) {
-    if (msg.t === 'start') {
-      this.startMatch(true, msg);
-      return;
-    }
+    if (msg.t === 'start') { this.startMatch(true, msg); return; }
     if (msg.t === 'pose') {
       const a = this.actors.get(msg.id);
       if (a && !a.isMe) {
-        a.targetPos.set(msg.x, msg.y, msg.z);
-        a.targetYaw = msg.yaw;
-        a.crouch = !!msg.c;
-        a.dropping = !!msg.d;
-        a.inPlane = !!msg.ip;
+        a.targetPos.set(msg.x, msg.y, msg.z); a.targetYaw = msg.yaw;
+        a.crouch = !!msg.c; a.dropping = !!msg.d; a.inPlane = !!msg.ip;
         if (msg.w) setCharacterWeapon(a.mesh, msg.w);
       }
       if (this.net.isHost) this.net.broadcast(msg, fromId);
@@ -1951,62 +1349,31 @@ class EmberDropGame {
     }
     if (msg.t === 'drop') {
       const a = this.actors.get(msg.id);
-      if (a && !a.isMe) {
-        a.inPlane = false;
-        a.dropping = true;
-        a.pos.set(msg.x, msg.y, msg.z);
-        a.targetPos.copy(a.pos);
-        a.mesh.visible = true;
-      }
+      if (a && !a.isMe) { a.inPlane = false; a.dropping = true; a.pos.set(msg.x, msg.y, msg.z); a.targetPos.copy(a.pos); a.mesh.visible = true; }
       if (this.net.isHost) this.net.broadcast(msg, fromId);
       return;
     }
     if (msg.t === 'shoot') {
       const a = this.actors.get(msg.id);
-      if (a && !a.isMe) {
-        this.fireWeapon(
-          a,
-          new THREE.Vector3(msg.ox, msg.oy, msg.oz),
-          new THREE.Vector3(msg.dx, msg.dy, msg.dz),
-          msg.w,
-          true
-        );
-      }
+      if (a && !a.isMe) this.fireWeapon(a, new THREE.Vector3(msg.ox, msg.oy, msg.oz), new THREE.Vector3(msg.dx, msg.dy, msg.dz), msg.w, true);
       if (this.net.isHost) this.net.broadcast(msg, fromId);
       return;
     }
-    if (msg.t === 'gloo') {
-      this.world.spawnGlooWall(msg.x, msg.z, msg.yaw);
-      if (this.net.isHost) this.net.broadcast(msg, fromId);
-      return;
-    }
+    if (msg.t === 'gloo') { this.world.spawnGlooWall(msg.x, msg.z, msg.yaw); if (this.net.isHost) this.net.broadcast(msg, fromId); return; }
     if (msg.t === 'hit') {
       const target = this.actors.get(msg.targetId);
       const attacker = this.actors.get(msg.attackerId || fromId);
-      if (target && (this.net.isHost || target.isMe)) {
-        this.applyDamage(target, msg.dmg, attacker, msg.weapon || 'GUN', !!msg.hs);
-      }
+      if (target && (this.net.isHost || target.isMe)) this.applyDamage(target, msg.dmg, attacker, msg.weapon || 'GUN', !!msg.hs);
       if (this.net.isHost) this.net.sendTo(msg.targetId, msg);
       return;
     }
-    if (msg.t === 'kill') {
-      const v = this.actors.get(msg.victimId);
-      if (v && v.alive) {
-        this.eliminateActor(v, null, msg.weaponName, msg.isHeadshot);
-      }
-      return;
-    }
+    if (msg.t === 'kill') { const v = this.actors.get(msg.victimId); if (v && v.alive) this.eliminateActor(v, null, msg.weaponName, msg.isHeadshot); return; }
     if (msg.t === 'snap' && !this.net.isHost) {
       if (msg.zone) this.zone = msg.zone;
       for (const s of msg.actors || []) {
-        const a = this.actors.get(s.id);
-        if (!a || a.isMe) continue;
-        a.targetPos.set(s.x, s.y, s.z);
-        a.targetYaw = s.yaw;
-        a.hp = s.hp;
-        a.alive = s.al;
-        a.inPlane = s.ip;
-        a.dropping = s.dr;
+        const a = this.actors.get(s.id); if (!a || a.isMe) continue;
+        a.targetPos.set(s.x, s.y, s.z); a.targetYaw = s.yaw; a.hp = s.hp;
+        a.alive = s.al; a.inPlane = s.ip; a.dropping = s.dr;
         if (!s.al) a.mesh.visible = false;
       }
     }
@@ -2019,14 +1386,8 @@ class EmberDropGame {
     if (me && me.alive && this.poseTimer <= 0) {
       this.poseTimer = 0.05;
       const aw = this.getActiveWeapon(me);
-      this.net.send({
-        t: 'pose', id: me.id,
-        x: me.pos.x, y: me.pos.y, z: me.pos.z,
-        yaw: me.yaw, c: me.crouch, d: me.dropping, ip: me.inPlane,
-        w: aw ? aw.weaponId : 'pistol',
-      });
+      this.net.send({ t: 'pose', id: me.id, x: me.pos.x, y: me.pos.y, z: me.pos.z, yaw: me.yaw, c: me.crouch, d: me.dropping, ip: me.inPlane, w: aw ? aw.weaponId : 'pistol' });
     }
-
     if (this.net.isHost) {
       this.snapTimer -= dt;
       if (this.snapTimer <= 0) {
@@ -2034,17 +1395,7 @@ class EmberDropGame {
         const actors = [];
         for (const a of this.actors.values()) {
           if (!a.isBot) continue;
-          actors.push({
-            id: a.id,
-            x: +a.pos.x.toFixed(1),
-            y: +a.pos.y.toFixed(1),
-            z: +a.pos.z.toFixed(1),
-            yaw: +a.yaw.toFixed(2),
-            hp: Math.round(a.hp),
-            al: a.alive,
-            ip: a.inPlane,
-            dr: a.dropping,
-          });
+          actors.push({ id: a.id, x: +a.pos.x.toFixed(1), y: +a.pos.y.toFixed(1), z: +a.pos.z.toFixed(1), yaw: +a.yaw.toFixed(2), hp: Math.round(a.hp), al: a.alive, ip: a.inPlane, dr: a.dropping });
         }
         this.net.broadcast({ t: 'snap', zone: this.zone, actors });
       }
@@ -2054,9 +1405,7 @@ class EmberDropGame {
   animate(now) {
     requestAnimationFrame(this.animate);
     const dt = Math.min(0.05, (now - this.lastTime) / 1000);
-    this.lastTime = now;
-    this.elapsed += dt;
-
+    this.lastTime = now; this.elapsed += dt;
     this.world.update(dt, this.elapsed);
 
     if (this.state === 'LOBBY') {
@@ -2065,19 +1414,12 @@ class EmberDropGame {
       this.renderer.render(this.scene, this.camera);
       return;
     }
-
     if (!this.paused && this.state !== 'RESULT') {
       this.matchTime += dt;
-      this.updatePlane(dt);
-      this.updateZone(dt);
-      this.updatePlayer(dt);
-      this.updateBots(dt);
-      this.updateRemoteActors(dt);
-      this.syncNetwork(dt);
-      this.updateFX(dt);
-      this.updateHUD();
+      this.updatePlane(dt); this.updateZone(dt); this.updatePlayer(dt);
+      this.updateBots(dt); this.updateRemoteActors(dt); this.syncNetwork(dt);
+      this.updateFX(dt); this.updateHUD();
     }
-
     this.updateCamera(dt);
     this.renderer.render(this.scene, this.camera);
   }
