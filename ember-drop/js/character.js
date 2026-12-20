@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { clone as cloneSkinned, retargetClip } from 'three/addons/utils/SkeletonUtils.js';
+import { clone as cloneSkinned } from 'three/addons/utils/SkeletonUtils.js';
 import { SKINS, WEAPONS } from './config.js';
 
 // Real human avatar with face, skin, hair, eyes & casual clothes (official Three.js repo, 1.8 MB!)
@@ -55,40 +55,41 @@ export function preloadRealSoldier(onLoaded) {
 
   characterLoadPromise = (async () => {
     notify('HUMAN: LOADING...');
-    const [humanGltf, soldierGltf] = await Promise.all([
-      loadFirstWorkingGLB(loader, HUMAN_GLB_URLS),
-      loadFirstWorkingGLB(loader, SOLDIER_GLB_URLS),
-    ]);
-
-    if (soldierGltf) {
-      animSourceProto = { scene: soldierGltf.scene, animations: soldierGltf.animations || [] };
-    }
+    const humanGltf = await loadFirstWorkingGLB(loader, HUMAN_GLB_URLS);
 
     if (humanGltf) {
-      const retargetedClips = buildRetargetedClips(humanGltf.scene, animSourceProto);
       humanProto = {
         scene: humanGltf.scene,
         kind: 'human',
         animations: humanGltf.animations || [],
-        retargetedClips,
       };
       flushUpgradeQueue();
       notify('HUMAN: REAL 3D');
       return humanProto;
     }
 
+    const soldierGltf = await loadFirstWorkingGLB(loader, SOLDIER_GLB_URLS);
     if (soldierGltf) {
+      animSourceProto = { scene: soldierGltf.scene, animations: soldierGltf.animations || [] };
       humanProto = {
         scene: soldierGltf.scene,
         kind: 'soldier',
         animations: soldierGltf.animations || [],
-        retargetedClips: null,
       };
       flushUpgradeQueue();
       notify('HUMAN: ARMOR FALLBACK');
       return humanProto;
     }
 
+    // All CDN mirrors failed — reveal procedural fallback cleanly
+    while (upgradeQueue.length > 0) {
+      const item = upgradeQueue.shift();
+      if (item && item.root && item.root.userData) {
+        if (item.root.userData.proceduralBody) item.root.userData.proceduralBody.visible = true;
+        if (item.root.userData.weaponMount) item.root.userData.weaponMount.visible = true;
+        if (item.root.userData.shadowDisc) item.root.userData.shadowDisc.visible = true;
+      }
+    }
     notify('HUMAN: FALLBACK');
     return null;
   })();
@@ -105,18 +106,6 @@ function flushUpgradeQueue() {
   }
 }
 
-function findPrimarySkinnedMesh(root) {
-  let best = null;
-  let bestBones = 0;
-  root.traverse((obj) => {
-    if (obj.isSkinnedMesh && obj.skeleton && obj.skeleton.bones.length > bestBones) {
-      best = obj;
-      bestBones = obj.skeleton.bones.length;
-    }
-  });
-  return best;
-}
-
 function findRightHandBone(root) {
   let found = null;
   root.traverse((obj) => {
@@ -124,56 +113,6 @@ function findRightHandBone(root) {
     if (/^(mixamorig:?|)RightHand$/i.test(obj.name)) found = obj;
   });
   return found;
-}
-
-// Retarget Soldier.glb's Idle / Walk / Run Mixamo clips cleanly onto readyplayer.me.glb!
-function buildRetargetedClips(targetScene, sourceProto) {
-  if (!sourceProto || !sourceProto.animations || sourceProto.animations.length === 0) return null;
-  try {
-    const targetClone = cloneSkinned(targetScene);
-    const targetSkin = findPrimarySkinnedMesh(targetClone);
-    if (!targetSkin) return null;
-
-    const sourceClone = cloneSkinned(sourceProto.scene);
-    sourceClone.updateMatrixWorld(true);
-    const sourceSkin = findPrimarySkinnedMesh(sourceClone);
-    if (!sourceSkin) return null;
-
-    const sourceBones = sourceSkin.skeleton.bones;
-    const prefix = sourceBones.some((b) => b.name.startsWith('mixamorig:')) ? 'mixamorig:' : 'mixamorig';
-    const hipName = prefix + 'Hips';
-    const sourceHip = sourceBones.find((b) => b.name === hipName);
-    const targetHip = targetSkin.skeleton.bones.find((b) => b.name === 'Hips' || b.name === hipName);
-    if (!sourceHip || !targetHip) return null;
-
-    targetClone.updateMatrixWorld(true);
-    const sHipPos = new THREE.Vector3();
-    const tHipPos = new THREE.Vector3();
-    sourceHip.getWorldPosition(sHipPos);
-    targetHip.getWorldPosition(tHipPos);
-    const hipScale = sHipPos.y > 0.01 ? (tHipPos.y / sHipPos.y) : 1;
-
-    const sourceHelper = new THREE.SkeletonHelper(sourceClone);
-    const sourceSkeleton = new THREE.Skeleton(sourceHelper.bones);
-
-    const out = {};
-    for (const clipName of ['Idle', 'Walk', 'Run']) {
-      const srcClip = THREE.AnimationClip.findByName(sourceProto.animations, clipName);
-      if (!srcClip) continue;
-      const ret = retargetClip(targetSkin, sourceSkeleton, srcClip, {
-        hip: hipName,
-        scale: hipScale,
-        hipInfluence: new THREE.Vector3(0, 1, 0),
-        preserveBonePositions: true,
-        getBoneName: (bone) => bone.name.startsWith(prefix) ? bone.name : (prefix + bone.name),
-      });
-      if (ret && ret.tracks.length > 0) out[clipName.toLowerCase()] = ret;
-    }
-    return Object.keys(out).length > 0 ? out : null;
-  } catch (err) {
-    console.warn('Animation retarget skipped:', err);
-    return null;
-  }
 }
 
 function isNonTintableHumanPart(name = '') {
@@ -196,12 +135,13 @@ function attachWeaponToHand(u, model, isHuman) {
   // Align pistol grip snugly inside the right palm pointing naturally forward/down-ready
   u.weaponMount.scale.setScalar(invScale * 1.0);
   if (isHuman) {
-    u.weaponMount.position.set(0.015 * invScale, 0.095 * invScale, 0.025 * invScale);
-    u.weaponMount.rotation.set(Math.PI * 0.42, 0.08, -0.05);
+    u.weaponMount.position.set(0.01 * invScale, 0.08 * invScale, 0.02 * invScale);
+    u.weaponMount.rotation.set(Math.PI * 0.44, 0.04, -0.04);
   } else {
     u.weaponMount.position.set(0.01 * invScale, 0.1 * invScale, 0.03 * invScale);
     u.weaponMount.rotation.set(Math.PI * 0.45, 0.1, 0);
   }
+  u.weaponMount.visible = true;
   u.weaponAttachedToBone = true;
 }
 
@@ -212,9 +152,9 @@ function attachRealSoldierModel(root, skinId) {
   const isHuman = humanProto.kind === 'human';
 
   const model = cloneSkinned(humanProto.scene);
-  // Ready Player Me faces +Z (flip to -Z so character faces forward along gameplay yaw=0); Soldier.glb already faces -Z
+  // Both readyplayer.me.glb and Soldier.glb face local -Z (lobby flips root.rotation.y = PI to face the camera!)
   model.scale.setScalar(isHuman ? 1.02 : 1.06);
-  model.rotation.y = isHuman ? Math.PI : 0;
+  model.rotation.y = 0;
 
   // Keep authentic face, eyes, hair, skin & teeth completely untouched!
   const applyTint = skinId !== 'urban';
@@ -236,6 +176,8 @@ function attachRealSoldierModel(root, skinId) {
           cloned.metalness = 0.0;
           cloned.roughness = Math.max(0.58, Math.min(0.85, cloned.roughness ?? 0.68));
         } else {
+          // DoubleSide prevents suit coat / trouser cuffs from ever disappearing!
+          cloned.side = THREE.DoubleSide;
           cloned.metalness = Math.min(0.22, cloned.metalness ?? 0.08);
           cloned.roughness = Math.max(0.45, Math.min(0.85, cloned.roughness ?? 0.68));
         }
@@ -246,6 +188,7 @@ function attachRealSoldierModel(root, skinId) {
   });
 
   if (u.proceduralBody) u.proceduralBody.visible = false;
+  if (u.shadowDisc) u.shadowDisc.visible = true;
 
   const realHolder = new THREE.Group();
   realHolder.add(model);
@@ -254,19 +197,8 @@ function attachRealSoldierModel(root, skinId) {
   let mixer = null;
   let actions = null;
 
-  if (isHuman && humanProto.retargetedClips) {
-    const primarySkin = findPrimarySkinnedMesh(model);
-    if (primarySkin) {
-      mixer = new THREE.AnimationMixer(primarySkin);
-      actions = {
-        idle: humanProto.retargetedClips.idle ? mixer.clipAction(humanProto.retargetedClips.idle) : null,
-        walk: humanProto.retargetedClips.walk ? mixer.clipAction(humanProto.retargetedClips.walk) : null,
-        run: humanProto.retargetedClips.run ? mixer.clipAction(humanProto.retargetedClips.run) : null,
-      };
-      const startAct = actions.idle || actions.walk || actions.run;
-      if (startAct) startAct.play();
-    }
-  } else if (humanProto.animations && humanProto.animations.length > 0) {
+  // Use each model's OWN native clips so limbs, waist & ankles never tear or detach!
+  if (humanProto.animations && humanProto.animations.length > 0) {
     mixer = new THREE.AnimationMixer(model);
     const findClip = (name) => THREE.AnimationClip.findByName(humanProto.animations, name);
     const idleClip = findClip('Idle') || humanProto.animations[0];
@@ -282,6 +214,7 @@ function attachRealSoldierModel(root, skinId) {
 
   // Grip weapon inside the actual RightHand bone so it NEVER floats in mid-air!
   attachWeaponToHand(u, model, isHuman);
+  u.weaponMount.visible = true;
 
   u.isRealSoldier = true;
   u.isTrueHuman = isHuman;
@@ -463,20 +396,22 @@ export function createCharacterMesh(skinId = 'urban', showHpBar = false) {
   const visorMat = new THREE.MeshStandardMaterial({ color: skin.visor, roughness: 0.08, metalness: 0.92 });
   const padMat = new THREE.MeshStandardMaterial({ color: 0x15181e, roughness: 0.55, metalness: 0.35 });
 
-  // Soft feathered radial contact shadow (replaces harsh solid black oval!)
+  // Soft feathered radial contact shadow (hidden until 3D human loads so zero empty shadow/robot flash!)
   const shadowDisc = new THREE.Mesh(
     new THREE.PlaneGeometry(1.55, 1.55),
     new THREE.MeshBasicMaterial({ map: SOFT_SHADOW_TEX, transparent: true, depthWrite: false })
   );
   shadowDisc.rotation.x = -Math.PI / 2;
   shadowDisc.position.y = 0.055;
+  shadowDisc.visible = false;
   root.add(shadowDisc);
 
   const bodyPivot = new THREE.Group();
   root.add(bodyPivot);
 
-  // Instant procedural fallback soldier (replaced automatically when real human GLB loads!)
+  // Emergency procedural fallback soldier (ONLY shown if all GLB CDN mirrors fail — never flashes during load!)
   const proceduralBody = new THREE.Group();
+  proceduralBody.visible = false;
   const buildLeg = (sideX) => {
     const leg = new THREE.Group();
     leg.position.set(sideX, 0.74, 0);
@@ -510,10 +445,11 @@ export function createCharacterMesh(skinId = 'urban', showHpBar = false) {
   proceduralBody.add(leftLeg, rightLeg, torso, vest, head, helmet, visor, leftArm, rightArm);
   bodyPivot.add(proceduralBody);
 
-  // Weapon mount
+  // Weapon mount (revealed once real human GLB or emergency fallback is active!)
   const weaponMount = new THREE.Group();
   weaponMount.position.set(0.32, 1.18, -0.44);
   weaponMount.scale.setScalar(1.18);
+  weaponMount.visible = false;
   const gunMesh = createWeaponMesh('ar');
   weaponMount.add(gunMesh);
 
@@ -648,7 +584,7 @@ export function animateCharacter(root, dt, { speed = 0, crouch = false, dropping
 
   if (u.muzzleFlash.visible) u.muzzleFlash.rotation.z += dt * 45;
   u.parachute.visible = dropping;
-  if (u.shadowDisc) u.shadowDisc.visible = !dropping && root.position.y < 0.8;
+  if (u.shadowDisc) u.shadowDisc.visible = !dropping && root.position.y < 0.8 && (u.isRealSoldier || u.proceduralBody?.visible);
   u.bodyPivot.rotation.x = THREE.MathUtils.lerp(u.bodyPivot.rotation.x, dropping ? 0.14 : 0, Math.min(1, dt * 8));
 
   if (u.isRealSoldier && u.mixer && u.actions) {

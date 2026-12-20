@@ -62,6 +62,46 @@ html, body {
   background: radial-gradient(circle at 50% 45%, rgba(9, 13, 20, 0.12), rgba(9, 13, 20, 0.72));
 }
 
+#lobby-overlay {
+  pointer-events: none;
+}
+
+#lobby-overlay .lobby-topbar,
+#lobby-overlay .lobby-left,
+#lobby-overlay .lobby-center {
+  pointer-events: auto;
+}
+
+#game-root.lobby-grab #game-canvas {
+  cursor: grab;
+}
+
+#game-root.lobby-grabbing #game-canvas {
+  cursor: grabbing;
+}
+
+.lobby-rotate-hint {
+  position: absolute;
+  bottom: 24px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 5px 14px;
+  border-radius: 999px;
+  background: rgba(11, 17, 26, 0.72);
+  border: 1px solid rgba(255, 191, 63, 0.35);
+  color: rgba(243, 246, 250, 0.88);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 1.5px;
+  pointer-events: none;
+  z-index: 32;
+  transition: opacity 0.25s;
+}
+
+.lobby-rotate-hint.faded {
+  opacity: 0;
+}
+
 #pause-overlay, #result-overlay {
   align-items: center;
   justify-content: center;
