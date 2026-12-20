@@ -11,7 +11,7 @@ import {
   createCharacterMesh, setCharacterSkin, setCharacterWeapon,
   animateCharacter, triggerHitFlash, preloadRealSoldier,
 } from './character.js?v=14';
-import { World, getTerrainHeight, getNearestPOI } from './world.js?v=12';
+import { World, getTerrainHeight, getNearestPOI } from './world.js?v=17';
 import { NetManager } from './net.js';
 
 const $ = (id) => document.getElementById(id);
@@ -112,26 +112,34 @@ class EmberDropGame {
     const coarsePointer = window.matchMedia?.('(pointer: coarse)')?.matches;
     this.isTouch = Boolean(coarsePointer || (('ontouchstart' in window) && Math.min(window.innerWidth, window.innerHeight) <= 900));
 
-    // Renderer & Scene
-    this.renderer = new THREE.WebGLRenderer({ canvas: ui.canvas, antialias: true, powerPreference: 'high-performance' });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
+    // Renderer & Scene (adaptive quality for smooth FPS on both mobile & desktop!)
+    this.renderer = new THREE.WebGLRenderer({
+      canvas: ui.canvas,
+      antialias: !this.isTouch,
+      powerPreference: 'high-performance',
+    });
+    this.renderer.setPixelRatio(this.isTouch ? 1.0 : Math.min(window.devicePixelRatio || 1, 1.25));
     this.renderer.setSize(window.innerWidth, window.innerHeight);
-    this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.enabled = !this.isTouch;
+    if (!this.isTouch) {
+      this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    }
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.08;
 
     this.scene = new THREE.Scene();
-    // True PBR metallic & glass reflections across skyscrapers, vehicles, metro & weapons
-    const pmrem = new THREE.PMREMGenerator(this.renderer);
-    this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-    pmrem.dispose();
+    // Skip expensive PMREM shader bake on mobile GPUs for instant startup & higher FPS
+    if (!this.isTouch) {
+      const pmrem = new THREE.PMREMGenerator(this.renderer);
+      this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+      pmrem.dispose();
+    }
 
-    this.camera = new THREE.PerspectiveCamera(64, window.innerWidth / window.innerHeight, 0.2, 2400);
+    this.camera = new THREE.PerspectiveCamera(64, window.innerWidth / window.innerHeight, 0.2, 1800);
     this.world = new World(this.scene, (status) => {
       if (ui.mapStatus) ui.mapStatus.textContent = status;
-    });
+    }, this.isTouch);
 
     // Dynamic muzzle flash light for realistic weapon fire illumination
     this.muzzleLight = new THREE.PointLight(0xffcb66, 0, 14);
@@ -176,7 +184,10 @@ class EmberDropGame {
     this.pointerLocked = false;
     this.snapTimer = 0;
     this.poseTimer = 0;
+    this.hudTimer = 0;
+    this.frameCount = 0;
     this.nextLootId = 1;
+    this.particleGeo = new THREE.BoxGeometry(0.11, 0.11, 0.11);
     this.lastTime = performance.now();
     this.elapsed = 0;
 
@@ -206,10 +217,13 @@ class EmberDropGame {
     this.touchAimId = null;
     this.touchAimLast = { x: 0, y: 0 };
 
-    // Reusable vectors
+    // Reusable vectors (zero per-frame GC churn!)
     this._v1 = new THREE.Vector3();
     this._v2 = new THREE.Vector3();
     this._v3 = new THREE.Vector3();
+    this._v4 = new THREE.Vector3();
+    this._v5 = new THREE.Vector3();
+    this._v6 = new THREE.Vector3();
     this._camDir = new THREE.Vector3();
 
     // Multiplayer
@@ -1118,9 +1132,16 @@ class EmberDropGame {
   }
 
   spawnBurst(pos, color = 0xffb347, count = 7) {
-    for (let i = 0; i < count; i++) {
+    const maxParticles = this.isTouch ? 20 : 40;
+    const n = this.isTouch ? Math.min(4, count) : count;
+    for (let i = 0; i < n; i++) {
+      if (this.particles.length >= maxParticles) {
+        const old = this.particles.shift();
+        this.scene.remove(old.mesh);
+        old.mesh.material.dispose();
+      }
       const m = new THREE.Mesh(
-        new THREE.BoxGeometry(0.11, 0.11, 0.11),
+        this.particleGeo,
         new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 1 })
       );
       m.position.copy(pos);
@@ -1883,16 +1904,21 @@ class EmberDropGame {
       this.world.resolveMovement(bot.pos, PLAYER_RADIUS, PLAYER_HEIGHT);
       bot.mesh.position.copy(bot.pos);
       bot.mesh.rotation.y = bot.yaw;
-      animateCharacter(bot.mesh, dt, {
-        speed: moveSpeed,
-        sprint: moveSpeed > 8.5,
-        aim: Boolean(target),
-        firing: bot.muzzleTimer > 0,
-        grounded: true,
-        camera: this.camera,
-        hpRatio: bot.hp / (bot.maxHp || PLAYER_MAX_HP),
-        showBar: true,
-      });
+      const dxCam = bot.pos.x - this.camera.position.x;
+      const dzCam = bot.pos.z - this.camera.position.z;
+      const farBot = (dxCam * dxCam + dzCam * dzCam) > (this.isTouch ? 8100 : 19600);
+      if (!farBot || (this.frameCount & 3) === 0) {
+        animateCharacter(bot.mesh, farBot ? dt * 4 : dt, {
+          speed: moveSpeed,
+          sprint: moveSpeed > 8.5,
+          aim: Boolean(target),
+          firing: bot.muzzleTimer > 0,
+          grounded: true,
+          camera: this.camera,
+          hpRatio: bot.hp / (bot.maxHp || PLAYER_MAX_HP),
+          showBar: !farBot,
+        });
+      }
     }
   }
 
@@ -1903,13 +1929,15 @@ class EmberDropGame {
         a.muzzleTimer -= dt;
         if (a.muzzleTimer <= 0) a.mesh.userData.muzzleFlash.visible = false;
       }
-      const prev = a.pos.clone();
+      const prevX = a.pos.x;
+      const prevY = a.pos.y;
+      const prevZ = a.pos.z;
       a.pos.lerp(a.targetPos, Math.min(1, dt * 14));
       a.yaw = a.targetYaw;
       a.mesh.position.copy(a.pos);
       a.mesh.rotation.y = a.yaw;
       a.mesh.visible = !a.inPlane;
-      const spd = a.pos.distanceTo(prev) / Math.max(0.001, dt);
+      const spd = Math.hypot(a.pos.x - prevX, a.pos.y - prevY, a.pos.z - prevZ) / Math.max(0.001, dt);
       animateCharacter(a.mesh, dt, {
         speed: spd,
         sprint: spd > 10.6,
@@ -1989,9 +2017,9 @@ class EmberDropGame {
     );
 
     const desiredPos = this._v3.copy(target).addScaledVector(lookDir, -dist);
-    // Keep camera above terrain & out of solid walls
-    const backDir = lookDir.clone().negate();
-    const hit = this.world.raycastColliders(target, backDir, dist);
+    // Keep camera above terrain & out of solid walls (zero allocations!)
+    const backDir = this._v4.copy(lookDir).negate();
+    const hit = this.world.raycastColliders(target, backDir, dist, this._v6);
     if (hit.hit) {
       desiredPos.copy(target).addScaledVector(backDir, Math.max(0.7, hit.dist - 0.35));
     }
@@ -1999,7 +2027,7 @@ class EmberDropGame {
     if (desiredPos.y < camGround) desiredPos.y = camGround;
 
     this.camera.position.lerp(desiredPos, Math.min(1, dt * 18));
-    this.camera.lookAt(target.clone().addScaledVector(lookDir, 45));
+    this.camera.lookAt(this._v5.copy(target).addScaledVector(lookDir, 45));
   }
 
   updateFX(dt) {
@@ -2031,7 +2059,6 @@ class EmberDropGame {
       p.mesh.material.opacity = Math.max(0, p.life / p.maxLife);
       if (p.life <= 0) {
         this.scene.remove(p.mesh);
-        p.mesh.geometry.dispose();
         p.mesh.material.dispose();
         this.particles.splice(i, 1);
       }
@@ -2399,6 +2426,7 @@ class EmberDropGame {
     }
 
     if (!this.paused && this.state !== 'RESULT') {
+      this.frameCount++;
       this.matchTime += dt;
       this.updatePlane(dt);
       this.updateZone(dt);
@@ -2407,7 +2435,11 @@ class EmberDropGame {
       this.updateRemoteActors(dt);
       this.syncNetwork(dt);
       this.updateFX(dt);
-      this.updateHUD();
+      this.hudTimer -= dt;
+      if (this.hudTimer <= 0) {
+        this.hudTimer = this.isTouch ? 0.14 : 0.09;
+        this.updateHUD();
+      }
     }
 
     this.updateCamera(dt);
