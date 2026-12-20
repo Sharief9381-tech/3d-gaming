@@ -195,6 +195,29 @@ function createWeaponMesh(weaponId = 'ar') {
   return g;
 }
 
+function makeParachuteTexture(primaryHex = '#d97706', secondaryHex = '#1e293b') {
+  const c = document.createElement('canvas');
+  c.width = 256;
+  c.height = 128;
+  const ctx = c.getContext('2d');
+  // Bold Free Fire-style striped tactical parafoil canopy
+  const cols = 8;
+  for (let i = 0; i < cols; i++) {
+    ctx.fillStyle = (i === 0 || i === cols - 1 || i % 2 === 0) ? primaryHex : '#f8fafc';
+    if (i === 3 || i === 4) ctx.fillStyle = '#ea580c';
+    ctx.fillRect((i * 256) / cols, 0, 256 / cols + 1, 128);
+    ctx.fillStyle = 'rgba(0,0,0,0.28)';
+    ctx.fillRect((i * 256) / cols, 0, 3, 128);
+  }
+  // Subtle dark border trim along front & rear edges
+  ctx.fillStyle = secondaryHex;
+  ctx.fillRect(0, 0, 256, 10);
+  ctx.fillRect(0, 118, 256, 10);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
 export function createCharacterMesh(skinId = 'urban', showHpBar = false) {
   const skin = SKINS.find((s) => s.id === skinId) || SKINS[0];
   const root = new THREE.Group();
@@ -269,20 +292,32 @@ export function createCharacterMesh(skinId = 'urban', showHpBar = false) {
   muzzleFlash.visible = false;
   weaponMount.add(muzzleFlash);
 
-  // Tactical Parachute Canopy
+  // Tactical Striped Ram-Air Parachute Canopy
   const parachute = new THREE.Group();
-  parachute.position.set(0, 3.15, 0);
-  const canopy = new THREE.Mesh(
-    new THREE.SphereGeometry(2.15, 16, 10, 0, Math.PI * 2, 0, Math.PI * 0.45),
-    new THREE.MeshStandardMaterial({ color: skin.primary, roughness: 0.72, side: THREE.DoubleSide })
-  );
-  canopy.scale.set(1.35, 0.75, 0.85);
+  parachute.position.set(0, 3.05, 0);
+  const paraTex = makeParachuteTexture(skin.accent || '#f59e0b', '#111827');
+  const canopyMat = new THREE.MeshStandardMaterial({
+    map: paraTex,
+    roughness: 0.62,
+    metalness: 0.05,
+    side: THREE.DoubleSide,
+  });
+  // Curved rectangular wing-style parafoil arched overhead along +Y, wingspan along X!
+  const canopyGeo = new THREE.CylinderGeometry(2.35, 2.35, 4.9, 16, 1, true, -0.78, 1.56);
+  canopyGeo.rotateX(-Math.PI / 2);
+  canopyGeo.rotateY(Math.PI / 2);
+  const canopy = new THREE.Mesh(canopyGeo, canopyMat);
+  canopy.position.set(0, -1.75, 0);
+  canopy.scale.set(1.0, 1.0, 0.72);
   parachute.add(canopy);
-  const lineMat = new THREE.LineBasicMaterial({ color: 0xdddddd, transparent: true, opacity: 0.75 });
-  [[-2.2, -0.1, -0.7], [2.2, -0.1, -0.7], [-2.2, -0.1, 0.7], [2.2, -0.1, 0.7]].forEach(([lx, ly, lz]) => {
+  const lineMat = new THREE.LineBasicMaterial({ color: 0xe2e8f0, transparent: true, opacity: 0.8 });
+  [
+    [-2.35, -0.08, -1.18], [-0.8, -0.08, -1.18], [0.8, -0.08, -1.18], [2.35, -0.08, -1.18],
+    [-2.35, -0.08, 1.18], [-0.8, -0.08, 1.18], [0.8, -0.08, 1.18], [2.35, -0.08, 1.18],
+  ].forEach(([lx, ly, lz]) => {
     parachute.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints([
       new THREE.Vector3(lx, ly, lz),
-      new THREE.Vector3(lx > 0 ? 0.22 : -0.22, -2.0, 0.14),
+      new THREE.Vector3(lx > 0 ? 0.24 : -0.24, -1.75, 0.08),
     ]), lineMat));
   });
   parachute.visible = false;
@@ -311,7 +346,7 @@ export function createCharacterMesh(skinId = 'urban', showHpBar = false) {
 
   root.userData = {
     bodyPivot, proceduralBody, leftLeg, rightLeg, leftArm, rightArm,
-    weaponMount, muzzleFlash, gunMesh, parachute,
+    weaponMount, muzzleFlash, gunMesh, parachute, shadowDisc,
     bodyMat, secMat, accMat, visorMat,
     hpGroup, hpFill,
     currentWeaponId: 'ar', flashTimer: 0,
@@ -378,6 +413,8 @@ export function animateCharacter(root, dt, { speed = 0, crouch = false, dropping
 
   if (u.muzzleFlash.visible) u.muzzleFlash.rotation.z += dt * 45;
   u.parachute.visible = dropping;
+  if (u.shadowDisc) u.shadowDisc.visible = !dropping && root.position.y < 0.8;
+  u.bodyPivot.rotation.x = THREE.MathUtils.lerp(u.bodyPivot.rotation.x, dropping ? 0.14 : 0, Math.min(1, dt * 8));
 
   if (u.isRealSoldier && u.mixer && u.actions) {
     const targetAnim = dropping ? 'idle' : speed > 7.2 ? 'run' : speed > 0.5 ? 'walk' : 'idle';

@@ -967,6 +967,9 @@ export class World {
     g.add(topCard);
 
     g.position.set(x, 0, z);
+    const treeScale = 0.92 + ((Math.abs(Math.sin(x * 12.9898 + z * 78.233)) * 43758.5453) % 1) * 0.72;
+    g.scale.setScalar(treeScale);
+    g.rotation.y = (x * 0.7 + z * 1.1) % (Math.PI * 2);
     this.scene.add(g);
 
     this.colliders.push({
@@ -978,15 +981,15 @@ export class World {
   buildCubbonParkTrees() {
     const cp = this.poiById('cubbon');
     const rand = makeSeededRandom(1297);
-    // Dense lush canopy across Cubbon Park (rain trees + pink blooming Tabebuia!)
-    for (let i = 0; i < 95; i++) {
+    // Dense lush canopy across Cubbon Park (mostly rich green rain trees + scattered pink Tabebuia!)
+    for (let i = 0; i < 125; i++) {
       const a = rand() * Math.PI * 2;
-      const r = 6 + Math.sqrt(rand()) * 88;
+      const r = 6 + Math.sqrt(rand()) * 90;
       const tx = cp.x - 10 + Math.cos(a) * r;
       const tz = cp.z + 8 + Math.sin(a) * r;
       if (POIS.some((p) => p.id !== 'cubbon' && Math.hypot(tx - p.x, tz - p.z) < 28)) continue;
       if (this.distToRoad(tx, tz) < 3.6) continue;
-      this.addTree(tx, tz, rand() > 0.62);
+      this.addTree(tx, tz, rand() > 0.76);
     }
 
     // Bengaluru "Garden City" avenue trees lining MG Road, Brigade Rd, Kasturba Rd & Residency Rd!

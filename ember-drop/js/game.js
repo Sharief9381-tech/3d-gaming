@@ -10,8 +10,8 @@ import { sound } from './audio.js';
 import {
   createCharacterMesh, setCharacterSkin, setCharacterWeapon,
   animateCharacter, triggerHitFlash, preloadRealSoldier,
-} from './character.js?v=6';
-import { World, getTerrainHeight, getNearestPOI } from './world.js?v=8';
+} from './character.js?v=9';
+import { World, getTerrainHeight, getNearestPOI } from './world.js?v=9';
 import { NetManager } from './net.js';
 
 const $ = (id) => document.getElementById(id);
