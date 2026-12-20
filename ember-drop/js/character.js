@@ -1,8 +1,17 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { clone as cloneSkinned } from 'three/addons/utils/SkeletonUtils.js';
+import { clone as cloneSkinned, retargetClip } from 'three/addons/utils/SkeletonUtils.js';
 import { SKINS, WEAPONS } from './config.js';
 
+// Real human avatar with face, skin, hair, eyes & casual clothes (official Three.js repo, 1.8 MB!)
+const HUMAN_GLB_URLS = [
+  'https://cdn.jsdelivr.net/gh/mrdoob/three.js@dev/examples/models/gltf/readyplayer.me.glb',
+  'https://threejs.org/examples/models/gltf/readyplayer.me.glb',
+  'https://raw.githubusercontent.com/mrdoob/three.js/dev/examples/models/gltf/readyplayer.me.glb',
+  'https://cdn.jsdelivr.net/gh/mrdoob/three.js@70e9e3f67b3028ef259900bab16381e265e7b07d/examples/models/gltf/readyplayer.me.glb',
+];
+
+// Used for Mixamo Idle/Walk/Run animation clips (and emergency fallback only if human fails to load)
 const SOLDIER_GLB_URLS = [
   'https://cdn.jsdelivr.net/gh/mrdoob/three.js@r160/examples/models/gltf/Soldier.glb',
   'https://cdn.jsdelivr.net/gh/mrdoob/three.js@master/examples/models/gltf/Soldier.glb',
@@ -10,18 +19,30 @@ const SOLDIER_GLB_URLS = [
   'https://raw.githubusercontent.com/mrdoob/three.js/r160/examples/models/gltf/Soldier.glb',
 ];
 
-let soldierProto = null; // { scene, animations }
-let soldierLoadPromise = null;
+let humanProto = null;   // { scene, kind: 'human' | 'soldier', animations, retargetedClips: null }
+let animSourceProto = null; // Soldier.glb { scene, animations }
+let characterLoadPromise = null;
 const upgradeQueue = [];
 const statusListeners = [];
 
+async function loadFirstWorkingGLB(loader, urls) {
+  for (const url of urls) {
+    try {
+      return await new Promise((res, rej) => loader.load(url, res, undefined, rej));
+    } catch {
+      // Try next mirror
+    }
+  }
+  return null;
+}
+
 export function preloadRealSoldier(onLoaded) {
   if (onLoaded) statusListeners.push(onLoaded);
-  if (soldierProto) {
-    onLoaded?.('HUMAN: 3D READY');
-    return Promise.resolve(soldierProto);
+  if (humanProto) {
+    onLoaded?.(humanProto.kind === 'human' ? 'HUMAN: REAL 3D' : 'HUMAN: FALLBACK 3D');
+    return Promise.resolve(humanProto);
   }
-  if (soldierLoadPromise) return soldierLoadPromise;
+  if (characterLoadPromise) return characterLoadPromise;
 
   const loader = new GLTFLoader();
   loader.setCrossOrigin('anonymous');
@@ -32,44 +53,172 @@ export function preloadRealSoldier(onLoaded) {
     }
   };
 
-  soldierLoadPromise = (async () => {
-    for (const url of SOLDIER_GLB_URLS) {
-      try {
-        notify('HUMAN: LOADING...');
-        const gltf = await new Promise((res, rej) => loader.load(url, res, undefined, rej));
-        soldierProto = { scene: gltf.scene, animations: gltf.animations || [] };
-        while (upgradeQueue.length > 0) {
-          const item = upgradeQueue.shift();
-          if (item && item.root && item.root.userData) {
-            attachRealSoldierModel(item.root, item.skinId);
-          }
-        }
-        notify('HUMAN: 3D READY');
-        return soldierProto;
-      } catch {
-        // Try next mirror
-      }
+  characterLoadPromise = (async () => {
+    notify('HUMAN: LOADING...');
+    const [humanGltf, soldierGltf] = await Promise.all([
+      loadFirstWorkingGLB(loader, HUMAN_GLB_URLS),
+      loadFirstWorkingGLB(loader, SOLDIER_GLB_URLS),
+    ]);
+
+    if (soldierGltf) {
+      animSourceProto = { scene: soldierGltf.scene, animations: soldierGltf.animations || [] };
     }
+
+    if (humanGltf) {
+      const retargetedClips = buildRetargetedClips(humanGltf.scene, animSourceProto);
+      humanProto = {
+        scene: humanGltf.scene,
+        kind: 'human',
+        animations: humanGltf.animations || [],
+        retargetedClips,
+      };
+      flushUpgradeQueue();
+      notify('HUMAN: REAL 3D');
+      return humanProto;
+    }
+
+    if (soldierGltf) {
+      humanProto = {
+        scene: soldierGltf.scene,
+        kind: 'soldier',
+        animations: soldierGltf.animations || [],
+        retargetedClips: null,
+      };
+      flushUpgradeQueue();
+      notify('HUMAN: ARMOR FALLBACK');
+      return humanProto;
+    }
+
     notify('HUMAN: FALLBACK');
     return null;
   })();
 
-  return soldierLoadPromise;
+  return characterLoadPromise;
+}
+
+function flushUpgradeQueue() {
+  while (upgradeQueue.length > 0) {
+    const item = upgradeQueue.shift();
+    if (item && item.root && item.root.userData) {
+      attachRealSoldierModel(item.root, item.skinId);
+    }
+  }
+}
+
+function findPrimarySkinnedMesh(root) {
+  let best = null;
+  let bestBones = 0;
+  root.traverse((obj) => {
+    if (obj.isSkinnedMesh && obj.skeleton && obj.skeleton.bones.length > bestBones) {
+      best = obj;
+      bestBones = obj.skeleton.bones.length;
+    }
+  });
+  return best;
+}
+
+function findRightHandBone(root) {
+  let found = null;
+  root.traverse((obj) => {
+    if (found || !obj.isBone) return;
+    if (/^(mixamorig:?|)RightHand$/i.test(obj.name)) found = obj;
+  });
+  return found;
+}
+
+// Retarget Soldier.glb's Idle / Walk / Run Mixamo clips cleanly onto readyplayer.me.glb!
+function buildRetargetedClips(targetScene, sourceProto) {
+  if (!sourceProto || !sourceProto.animations || sourceProto.animations.length === 0) return null;
+  try {
+    const targetClone = cloneSkinned(targetScene);
+    const targetSkin = findPrimarySkinnedMesh(targetClone);
+    if (!targetSkin) return null;
+
+    const sourceClone = cloneSkinned(sourceProto.scene);
+    sourceClone.updateMatrixWorld(true);
+    const sourceSkin = findPrimarySkinnedMesh(sourceClone);
+    if (!sourceSkin) return null;
+
+    const sourceBones = sourceSkin.skeleton.bones;
+    const prefix = sourceBones.some((b) => b.name.startsWith('mixamorig:')) ? 'mixamorig:' : 'mixamorig';
+    const hipName = prefix + 'Hips';
+    const sourceHip = sourceBones.find((b) => b.name === hipName);
+    const targetHip = targetSkin.skeleton.bones.find((b) => b.name === 'Hips' || b.name === hipName);
+    if (!sourceHip || !targetHip) return null;
+
+    targetClone.updateMatrixWorld(true);
+    const sHipPos = new THREE.Vector3();
+    const tHipPos = new THREE.Vector3();
+    sourceHip.getWorldPosition(sHipPos);
+    targetHip.getWorldPosition(tHipPos);
+    const hipScale = sHipPos.y > 0.01 ? (tHipPos.y / sHipPos.y) : 1;
+
+    const sourceHelper = new THREE.SkeletonHelper(sourceClone);
+    const sourceSkeleton = new THREE.Skeleton(sourceHelper.bones);
+
+    const out = {};
+    for (const clipName of ['Idle', 'Walk', 'Run']) {
+      const srcClip = THREE.AnimationClip.findByName(sourceProto.animations, clipName);
+      if (!srcClip) continue;
+      const ret = retargetClip(targetSkin, sourceSkeleton, srcClip, {
+        hip: hipName,
+        scale: hipScale,
+        hipInfluence: new THREE.Vector3(0, 1, 0),
+        preserveBonePositions: true,
+        getBoneName: (bone) => bone.name.startsWith(prefix) ? bone.name : (prefix + bone.name),
+      });
+      if (ret && ret.tracks.length > 0) out[clipName.toLowerCase()] = ret;
+    }
+    return Object.keys(out).length > 0 ? out : null;
+  } catch (err) {
+    console.warn('Animation retarget skipped:', err);
+    return null;
+  }
+}
+
+function isNonTintableHumanPart(name = '') {
+  return /head|eye|teeth|hair|skin|beard|lash|brow|tongue|face/i.test(name);
+}
+
+function attachWeaponToHand(u, model, isHuman) {
+  const handBone = findRightHandBone(model);
+  if (!handBone || !u.weaponMount) return;
+
+  // Measure world scale of the right-hand bone so the rifle stays exact real-world size!
+  model.updateMatrixWorld(true);
+  const wScale = new THREE.Vector3();
+  handBone.getWorldScale(wScale);
+  const invScale = wScale.x > 0.0001 ? (1 / wScale.x) : 1;
+
+  if (u.weaponMount.parent) u.weaponMount.parent.remove(u.weaponMount);
+  handBone.add(u.weaponMount);
+
+  // Align pistol grip snugly inside the right palm pointing naturally forward/down-ready
+  u.weaponMount.scale.setScalar(invScale * 1.0);
+  if (isHuman) {
+    u.weaponMount.position.set(0.015 * invScale, 0.095 * invScale, 0.025 * invScale);
+    u.weaponMount.rotation.set(Math.PI * 0.42, 0.08, -0.05);
+  } else {
+    u.weaponMount.position.set(0.01 * invScale, 0.1 * invScale, 0.03 * invScale);
+    u.weaponMount.rotation.set(Math.PI * 0.45, 0.1, 0);
+  }
+  u.weaponAttachedToBone = true;
 }
 
 function attachRealSoldierModel(root, skinId) {
-  if (!soldierProto || !root.userData || root.userData.isRealSoldier) return;
+  if (!humanProto || !root.userData || root.userData.isRealSoldier) return;
   const skin = SKINS.find((s) => s.id === skinId) || SKINS[0];
   const u = root.userData;
+  const isHuman = humanProto.kind === 'human';
 
-  const model = cloneSkinned(soldierProto.scene);
-  model.scale.setScalar(1.06);
-  model.rotation.y = 0;
+  const model = cloneSkinned(humanProto.scene);
+  // Ready Player Me faces +Z (flip to -Z so character faces forward along gameplay yaw=0); Soldier.glb already faces -Z
+  model.scale.setScalar(isHuman ? 1.02 : 1.06);
+  model.rotation.y = isHuman ? Math.PI : 0;
 
-  // Preserve the REAL human's authentic face, skin, helmet, boots & uniform textures cleanly!
-  // Only apply a VERY subtle tint for non-default outfits so the real human is NEVER darkened to black.
+  // Keep authentic face, eyes, hair, skin & teeth completely untouched!
   const applyTint = skinId !== 'urban';
-  const tint = applyTint ? new THREE.Color(skin.primary).lerp(new THREE.Color(0xffffff), 0.78) : new THREE.Color(0xffffff);
+  const tint = applyTint ? new THREE.Color(skin.primary).lerp(new THREE.Color(0xffffff), 0.72) : new THREE.Color(0xffffff);
   const realMats = [];
   model.traverse((obj) => {
     if (obj.isMesh) {
@@ -78,119 +227,188 @@ function attachRealSoldierModel(root, skinId) {
       obj.frustumCulled = false;
       if (obj.material) {
         const cloned = obj.material.clone();
-        if (cloned.color) {
+        const isSkinOrFace = isHuman && (isNonTintableHumanPart(obj.name) || isNonTintableHumanPart(cloned.name));
+        if (cloned.color && !isSkinOrFace) {
           cloned.color.setHex(0xffffff);
           if (applyTint) cloned.color.multiply(tint);
         }
-        cloned.metalness = Math.min(0.25, cloned.metalness ?? 0.1);
-        cloned.roughness = Math.max(0.45, Math.min(0.82, cloned.roughness ?? 0.65));
+        if (isHuman && isSkinOrFace) {
+          cloned.metalness = 0.0;
+          cloned.roughness = Math.max(0.58, Math.min(0.85, cloned.roughness ?? 0.68));
+        } else {
+          cloned.metalness = Math.min(0.22, cloned.metalness ?? 0.08);
+          cloned.roughness = Math.max(0.45, Math.min(0.85, cloned.roughness ?? 0.68));
+        }
         obj.material = cloned;
-        realMats.push({ mat: cloned, origColor: cloned.color.clone() });
+        realMats.push({ mat: cloned, origColor: cloned.color.clone(), isSkinOrFace });
       }
     }
   });
 
-  // Hide procedural placeholder body cleanly
   if (u.proceduralBody) u.proceduralBody.visible = false;
 
   const realHolder = new THREE.Group();
   realHolder.add(model);
   u.bodyPivot.add(realHolder);
 
-  // Skeletal animation mixer (Idle / Walk / Run)
-  const mixer = new THREE.AnimationMixer(model);
-  const findClip = (name) => THREE.AnimationClip.findByName(soldierProto.animations, name);
-  const idleClip = findClip('Idle') || soldierProto.animations[0];
-  const walkClip = findClip('Walk') || idleClip;
-  const runClip = findClip('Run') || walkClip;
+  let mixer = null;
+  let actions = null;
 
-  const actions = {
-    idle: idleClip ? mixer.clipAction(idleClip) : null,
-    walk: walkClip ? mixer.clipAction(walkClip) : null,
-    run: runClip ? mixer.clipAction(runClip) : null,
-  };
-  if (actions.idle) actions.idle.play();
+  if (isHuman && humanProto.retargetedClips) {
+    const primarySkin = findPrimarySkinnedMesh(model);
+    if (primarySkin) {
+      mixer = new THREE.AnimationMixer(primarySkin);
+      actions = {
+        idle: humanProto.retargetedClips.idle ? mixer.clipAction(humanProto.retargetedClips.idle) : null,
+        walk: humanProto.retargetedClips.walk ? mixer.clipAction(humanProto.retargetedClips.walk) : null,
+        run: humanProto.retargetedClips.run ? mixer.clipAction(humanProto.retargetedClips.run) : null,
+      };
+      const startAct = actions.idle || actions.walk || actions.run;
+      if (startAct) startAct.play();
+    }
+  } else if (humanProto.animations && humanProto.animations.length > 0) {
+    mixer = new THREE.AnimationMixer(model);
+    const findClip = (name) => THREE.AnimationClip.findByName(humanProto.animations, name);
+    const idleClip = findClip('Idle') || humanProto.animations[0];
+    const walkClip = findClip('Walk') || idleClip;
+    const runClip = findClip('Run') || walkClip;
+    actions = {
+      idle: idleClip ? mixer.clipAction(idleClip) : null,
+      walk: walkClip ? mixer.clipAction(walkClip) : null,
+      run: runClip ? mixer.clipAction(runClip) : null,
+    };
+    if (actions.idle) actions.idle.play();
+  }
+
+  // Grip weapon inside the actual RightHand bone so it NEVER floats in mid-air!
+  attachWeaponToHand(u, model, isHuman);
 
   u.isRealSoldier = true;
+  u.isTrueHuman = isHuman;
   u.realHolder = realHolder;
   u.realMats = realMats;
   u.mixer = mixer;
   u.actions = actions;
   u.activeAnim = 'idle';
-
-  // Position weapon naturally near right hip/chest ready stance
-  u.weaponMount.position.set(0.32, 1.18, -0.44);
-  u.weaponMount.scale.setScalar(1.18);
 }
 
 function createWeaponMesh(weaponId = 'ar') {
   const w = WEAPONS[weaponId] || WEAPONS.ar;
   const g = new THREE.Group();
-  const steel = new THREE.MeshStandardMaterial({ color: w.color, roughness: 0.3, metalness: 0.82 });
-  const polymer = new THREE.MeshStandardMaterial({ color: 0x16191e, roughness: 0.6, metalness: 0.28 });
-  const wood = new THREE.MeshStandardMaterial({ color: 0x623b20, roughness: 0.78, metalness: 0.05 });
-  const accent = new THREE.MeshStandardMaterial({ color: new THREE.Color(w.rarity), roughness: 0.35, metalness: 0.45 });
-  const lens = new THREE.MeshStandardMaterial({ color: 0x38bdf8, roughness: 0.08, metalness: 0.92, emissive: 0x0ea5e9, emissiveIntensity: 0.32 });
+  const gunmetal = new THREE.MeshStandardMaterial({ color: 0x262b33, roughness: 0.34, metalness: 0.84 });
+  const darkSteel = new THREE.MeshStandardMaterial({ color: 0x171a1f, roughness: 0.28, metalness: 0.88 });
+  const polymer = new THREE.MeshStandardMaterial({ color: 0x1e2228, roughness: 0.68, metalness: 0.14 });
+  const wood = new THREE.MeshStandardMaterial({ color: 0x5c3820, roughness: 0.78, metalness: 0.04 });
+  const accent = new THREE.MeshStandardMaterial({ color: 0x3b424d, roughness: 0.42, metalness: 0.6 });
+  const glass = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.08, metalness: 0.94 });
 
   if (w.type === 'pistol') {
-    const slide = new THREE.Mesh(new THREE.BoxGeometry(0.065, 0.075, 0.24), steel);
-    const frame = new THREE.Mesh(new THREE.BoxGeometry(0.058, 0.045, 0.21), polymer);
-    frame.position.set(0, -0.045, 0.01);
-    const grip = new THREE.Mesh(new THREE.BoxGeometry(0.056, 0.13, 0.072), polymer);
-    grip.position.set(0, -0.1, 0.065);
-    grip.rotation.x = 0.22;
-    g.add(slide, frame, grip);
+    const slide = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.042, 0.19), gunmetal);
+    slide.position.set(0, 0.03, -0.02);
+    const frame = new THREE.Mesh(new THREE.BoxGeometry(0.028, 0.028, 0.17), polymer);
+    frame.position.set(0, 0.002, -0.01);
+    const grip = new THREE.Mesh(new THREE.BoxGeometry(0.028, 0.11, 0.046), polymer);
+    grip.position.set(0, -0.045, 0.045);
+    grip.rotation.x = 0.24;
+    const barrelTip = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.03, 10), darkSteel);
+    barrelTip.rotation.x = Math.PI / 2;
+    barrelTip.position.set(0, 0.03, -0.125);
+    g.add(slide, frame, grip, barrelTip);
   } else if (w.type === 'sniper') {
-    const chassis = new THREE.Mesh(new THREE.BoxGeometry(0.082, 0.1, 0.78), steel);
-    const stock = new THREE.Mesh(new THREE.BoxGeometry(0.072, 0.12, 0.32), polymer);
-    stock.position.set(0, -0.02, 0.48);
-    const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.017, 0.022, 0.68, 10), polymer);
+    const chassis = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.068, 0.56), new THREE.MeshStandardMaterial({ color: 0x3d4838, roughness: 0.62, metalness: 0.22 }));
+    chassis.position.set(0, 0.01, -0.06);
+    const stock = new THREE.Mesh(new THREE.BoxGeometry(0.044, 0.095, 0.28), new THREE.MeshStandardMaterial({ color: 0x3d4838, roughness: 0.68, metalness: 0.18 }));
+    stock.position.set(0, 0.0, 0.31);
+    const grip = new THREE.Mesh(new THREE.BoxGeometry(0.034, 0.11, 0.048), polymer);
+    grip.position.set(0, -0.055, 0.11);
+    grip.rotation.x = 0.22;
+    const mag = new THREE.Mesh(new THREE.BoxGeometry(0.034, 0.11, 0.08), darkSteel);
+    mag.position.set(0, -0.055, -0.06);
+    const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.016, 0.62, 12), darkSteel);
     barrel.rotation.x = Math.PI / 2;
-    barrel.position.set(0, 0.02, -0.68);
-    const muzzleBrake = new THREE.Mesh(new THREE.BoxGeometry(0.044, 0.036, 0.08), polymer);
-    muzzleBrake.position.set(0, 0.02, -1.03);
-    const scope = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.028, 0.32, 12), polymer);
+    barrel.position.set(0, 0.024, -0.58);
+    const brake = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.028, 0.075), gunmetal);
+    brake.position.set(0, 0.024, -0.9);
+    const scope = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.02, 0.29, 14), darkSteel);
     scope.rotation.x = Math.PI / 2;
-    scope.position.set(0, 0.1, -0.06);
-    const scopeLens = new THREE.Mesh(new THREE.CircleGeometry(0.029, 12), lens);
-    scopeLens.position.set(0, 0.1, -0.225);
-    scopeLens.rotation.y = Math.PI;
-    g.add(chassis, stock, barrel, muzzleBrake, scope, scopeLens);
+    scope.position.set(0, 0.088, -0.04);
+    const mount1 = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.038, 0.024), gunmetal);
+    mount1.position.set(0, 0.058, -0.1);
+    const mount2 = mount1.clone();
+    mount2.position.z = 0.02;
+    const lens = new THREE.Mesh(new THREE.CircleGeometry(0.021, 14), glass);
+    lens.position.set(0, 0.088, -0.188);
+    lens.rotation.y = Math.PI;
+    g.add(chassis, stock, grip, mag, barrel, brake, scope, mount1, mount2, lens);
   } else if (w.type === 'shotgun') {
-    const receiver = new THREE.Mesh(new THREE.BoxGeometry(0.088, 0.105, 0.4), steel);
-    const stock = new THREE.Mesh(new THREE.BoxGeometry(0.072, 0.11, 0.3), wood);
-    stock.position.set(0, -0.03, 0.32);
-    stock.rotation.x = 0.12;
-    const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.028, 0.56, 10), steel);
+    const receiver = new THREE.Mesh(new THREE.BoxGeometry(0.052, 0.074, 0.28), gunmetal);
+    receiver.position.set(0, 0.015, 0);
+    const stock = new THREE.Mesh(new THREE.BoxGeometry(0.044, 0.092, 0.26), wood);
+    stock.position.set(0, -0.02, 0.24);
+    stock.rotation.x = 0.14;
+    const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.018, 0.56, 12), darkSteel);
     barrel.rotation.x = Math.PI / 2;
-    barrel.position.set(0, 0.025, -0.42);
-    const pump = new THREE.Mesh(new THREE.BoxGeometry(0.078, 0.065, 0.22), wood);
-    pump.position.set(0, -0.035, -0.32);
-    g.add(receiver, stock, barrel, pump);
+    barrel.position.set(0, 0.03, -0.4);
+    const tube = new THREE.Mesh(new THREE.CylinderGeometry(0.013, 0.013, 0.42, 10), gunmetal);
+    tube.rotation.x = Math.PI / 2;
+    tube.position.set(0, 0.002, -0.34);
+    const pump = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.026, 0.17, 10), wood);
+    pump.rotation.x = Math.PI / 2;
+    pump.position.set(0, 0.002, -0.28);
+    g.add(receiver, stock, barrel, tube, pump);
   } else if (w.type === 'smg') {
-    const body = new THREE.Mesh(new THREE.BoxGeometry(0.078, 0.105, 0.44), steel);
-    const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.017, 0.02, 0.22, 10), polymer);
-    barrel.rotation.x = Math.PI / 2;
-    barrel.position.set(0, 0.015, -0.32);
-    const mag = new THREE.Mesh(new THREE.BoxGeometry(0.048, 0.22, 0.068), polymer);
-    mag.position.set(0, -0.14, -0.06);
-    mag.rotation.x = -0.18;
-    g.add(body, barrel, mag);
+    const body = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.024, 0.38, 12), darkSteel);
+    body.rotation.x = Math.PI / 2;
+    body.position.set(0, 0.02, -0.08);
+    const shroud = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.016, 0.22, 10), gunmetal);
+    shroud.rotation.x = Math.PI / 2;
+    shroud.position.set(0, 0.02, -0.36);
+    const grip = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.11, 0.046), polymer);
+    grip.position.set(0, -0.045, 0.06);
+    grip.rotation.x = 0.2;
+    const mag = new THREE.Mesh(new THREE.BoxGeometry(0.028, 0.18, 0.044), darkSteel);
+    mag.position.set(0, -0.085, -0.1);
+    mag.rotation.x = -0.12;
+    g.add(body, shroud, grip, mag);
   } else {
-    const upper = new THREE.Mesh(new THREE.BoxGeometry(0.076, 0.095, 0.42), steel);
-    const handguard = new THREE.Mesh(new THREE.BoxGeometry(0.068, 0.08, 0.34), polymer);
-    handguard.position.set(0, 0, -0.36);
-    const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.017, 0.28, 10), steel);
+    // Sleek tactical M4A1 carbine (matte gunmetal, slim curved mag, rail, stock, real silhouette!)
+    const upper = new THREE.Mesh(new THREE.BoxGeometry(0.048, 0.056, 0.28), gunmetal);
+    upper.position.set(0, 0.03, -0.02);
+    const lower = new THREE.Mesh(new THREE.BoxGeometry(0.044, 0.04, 0.24), polymer);
+    lower.position.set(0, -0.012, -0.01);
+    const rail = new THREE.Mesh(new THREE.BoxGeometry(0.028, 0.014, 0.44), darkSteel);
+    rail.position.set(0, 0.062, -0.12);
+    const handguard = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.028, 0.27, 8), polymer);
+    handguard.rotation.x = Math.PI / 2;
+    handguard.position.set(0, 0.024, -0.28);
+    const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.01, 0.012, 0.28, 12), darkSteel);
     barrel.rotation.x = Math.PI / 2;
-    barrel.position.set(0, 0.01, -0.64);
-    const stock = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.11, 0.26), polymer);
-    stock.position.set(0, -0.01, 0.33);
-    const mag = new THREE.Mesh(new THREE.BoxGeometry(0.048, 0.2, 0.075), accent);
-    mag.position.set(0, -0.14, -0.07);
-    mag.rotation.x = -0.2;
-    const opticLens = new THREE.Mesh(new THREE.BoxGeometry(0.042, 0.028, 0.01), lens);
-    opticLens.position.set(0, 0.078, -0.036);
-    g.add(upper, handguard, barrel, stock, mag, opticLens);
+    barrel.position.set(0, 0.026, -0.52);
+    const muzzle = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.014, 0.055, 10), gunmetal);
+    muzzle.rotation.x = Math.PI / 2;
+    muzzle.position.set(0, 0.026, -0.66);
+    const frontSight = new THREE.Mesh(new THREE.BoxGeometry(0.014, 0.048, 0.024), darkSteel);
+    frontSight.position.set(0, 0.06, -0.45);
+    const bufferTube = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, 0.19, 10), accent);
+    bufferTube.rotation.x = Math.PI / 2;
+    bufferTube.position.set(0, 0.024, 0.2);
+    const buttstock = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.105, 0.11), polymer);
+    buttstock.position.set(0, 0.004, 0.31);
+    const grip = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.11, 0.048), polymer);
+    grip.position.set(0, -0.06, 0.065);
+    grip.rotation.x = 0.26;
+    const magTop = new THREE.Mesh(new THREE.BoxGeometry(0.028, 0.085, 0.058), darkSteel);
+    magTop.position.set(0, -0.058, -0.095);
+    magTop.rotation.x = -0.14;
+    const magBot = new THREE.Mesh(new THREE.BoxGeometry(0.026, 0.085, 0.056), darkSteel);
+    magBot.position.set(0, -0.128, -0.118);
+    magBot.rotation.x = -0.34;
+    const optic = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.036, 0.078), darkSteel);
+    optic.position.set(0, 0.085, -0.01);
+    const lens = new THREE.Mesh(new THREE.CircleGeometry(0.014, 12), glass);
+    lens.position.set(0, 0.085, -0.05);
+    lens.rotation.y = Math.PI;
+    g.add(upper, lower, rail, handguard, barrel, muzzle, frontSight, bufferTube, buttstock, grip, magTop, magBot, optic, lens);
   }
   return g;
 }
@@ -257,7 +475,7 @@ export function createCharacterMesh(skinId = 'urban', showHpBar = false) {
   const bodyPivot = new THREE.Group();
   root.add(bodyPivot);
 
-  // Instant procedural fallback soldier (replaced automatically when Soldier.glb loads!)
+  // Instant procedural fallback soldier (replaced automatically when real human GLB loads!)
   const proceduralBody = new THREE.Group();
   const buildLeg = (sideX) => {
     const leg = new THREE.Group();
@@ -300,11 +518,11 @@ export function createCharacterMesh(skinId = 'urban', showHpBar = false) {
   weaponMount.add(gunMesh);
 
   const muzzleFlash = new THREE.Mesh(
-    new THREE.SphereGeometry(0.14, 7, 7),
+    new THREE.SphereGeometry(0.09, 7, 7),
     new THREE.MeshBasicMaterial({ color: 0xffe484, transparent: true, opacity: 0.95 })
   );
-  muzzleFlash.position.set(0, 0.02, -0.78);
-  muzzleFlash.scale.set(1, 1, 2.2);
+  muzzleFlash.position.set(0, 0.026, -0.69);
+  muzzleFlash.scale.set(0.85, 0.85, 1.9);
   muzzleFlash.visible = false;
   weaponMount.add(muzzleFlash);
 
@@ -368,11 +586,11 @@ export function createCharacterMesh(skinId = 'urban', showHpBar = false) {
     currentWeaponId: 'ar', flashTimer: 0,
     origPrimary: new THREE.Color(skin.primary),
     animPhase: Math.random() * Math.PI * 2,
-    isRealSoldier: false, realMats: [], mixer: null, actions: null, activeAnim: 'idle',
+    isRealSoldier: false, isTrueHuman: false, weaponAttachedToBone: false, realMats: [], mixer: null, actions: null, activeAnim: 'idle',
   };
 
-  // Attach real rigged Soldier.glb immediately if ready, or queue for hot-swap!
-  if (soldierProto) {
+  // Attach real human GLB immediately if ready, or queue for hot-swap!
+  if (humanProto) {
     attachRealSoldierModel(root, skinId);
   } else {
     upgradeQueue.push({ root, skinId });
@@ -392,8 +610,9 @@ export function setCharacterSkin(root, skinId) {
   u.origPrimary.set(skin.primary);
   if (u.isRealSoldier && u.realMats) {
     const applyTint = skinId !== 'urban';
-    const tint = applyTint ? new THREE.Color(skin.primary).lerp(new THREE.Color(0xffffff), 0.78) : new THREE.Color(0xffffff);
+    const tint = applyTint ? new THREE.Color(skin.primary).lerp(new THREE.Color(0xffffff), 0.72) : new THREE.Color(0xffffff);
     for (const item of u.realMats) {
+      if (item.isSkinOrFace) continue;
       item.mat.color.copy(tint);
       item.origColor.copy(tint);
     }
@@ -443,6 +662,11 @@ export function animateCharacter(root, dt, { speed = 0, crouch = false, dropping
     }
     u.mixer.update(dt);
     u.bodyPivot.position.y = THREE.MathUtils.lerp(u.bodyPivot.position.y, crouch ? -0.28 : 0, Math.min(1, dt * 12));
+  } else if (u.isRealSoldier) {
+    // Graceful procedural breathing / stride bob if animation retarget wasn't available
+    u.animPhase += dt * (speed > 0.5 ? Math.min(12, 4.5 + speed * 0.85) : 2.1);
+    const bob = speed > 0.5 ? Math.abs(Math.sin(u.animPhase)) * 0.045 : Math.sin(u.animPhase) * 0.012;
+    u.bodyPivot.position.y = THREE.MathUtils.lerp(u.bodyPivot.position.y, (crouch ? -0.28 : 0) + bob, Math.min(1, dt * 10));
   } else {
     if (speed > 0.35 && !dropping) {
       u.animPhase += dt * Math.min(14, 5 + speed * 1.15);
@@ -457,7 +681,10 @@ export function animateCharacter(root, dt, { speed = 0, crouch = false, dropping
     }
   }
 
-  u.weaponMount.position.y = crouch ? 0.94 : 1.16;
+  // Only adjust mount Y manually when using the procedural fallback body (hand-bone mount moves automatically!)
+  if (!u.weaponAttachedToBone) {
+    u.weaponMount.position.y = crouch ? 0.94 : 1.16;
+  }
 
   if (u.hpGroup) {
     u.hpGroup.visible = showBar && hpRatio > 0 && hpRatio < 1;

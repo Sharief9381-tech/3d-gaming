@@ -10,7 +10,7 @@ import { sound } from './audio.js';
 import {
   createCharacterMesh, setCharacterSkin, setCharacterWeapon,
   animateCharacter, triggerHitFlash, preloadRealSoldier,
-} from './character.js?v=10';
+} from './character.js?v=11';
 import { World, getTerrainHeight, getNearestPOI } from './world.js?v=10';
 import { NetManager } from './net.js';
 
