@@ -10,8 +10,8 @@ import { sound } from './audio.js';
 import {
   createCharacterMesh, setCharacterSkin, setCharacterWeapon,
   animateCharacter, triggerHitFlash, preloadRealSoldier,
-} from './character.js?v=11';
-import { World, getTerrainHeight, getNearestPOI } from './world.js?v=10';
+} from './character.js?v=12';
+import { World, getTerrainHeight, getNearestPOI } from './world.js?v=12';
 import { NetManager } from './net.js';
 
 const $ = (id) => document.getElementById(id);
@@ -29,6 +29,8 @@ const ui = {
   humanStatus: $('human-status-pill'),
   mapLayerBtn: $('btn-map-layer'),
   lobbyCamBtn: $('btn-lobby-cam'),
+  lobbyRotateHint: $('lobby-rotate-hint'),
+  gameRoot: $('game-root'),
   fullMapBtn: $('btn-full-map'),
   fullMapOverlay: $('full-map-overlay'),
   fullMapCanvas: $('full-map-canvas'),
@@ -133,11 +135,17 @@ class EmberDropGame {
 
     // Lobby showcase avatar: REAL rigged 3D human soldier standing south of Vidhana Soudha!
     this.lobbyCamMode = 'hero'; // 'hero' | 'flyover'
+    this.lobbyAvatarYaw = 0; // interactive 360° user turntable rotation
+    this.lobbySpinVel = 0;
+    this.lobbyDragging = false;
+    this.lobbyDragLastX = 0;
+    this.lobbyTouchId = null;
     this.lobbyAvatar = createCharacterMesh(this.selectedSkin, false);
     const lobbyPt = latLonToWorld(12.9786, 77.5906);
     this.lobbyAvatar.position.set(lobbyPt.x, 0, lobbyPt.z);
     this.lobbyAvatar.rotation.y = Math.PI; // face south toward camera, framing Vidhana Soudha behind!
     this.scene.add(this.lobbyAvatar);
+    ui.gameRoot?.classList.add('lobby-grab');
     preloadRealSoldier((msg) => {
       if (ui.humanStatus) ui.humanStatus.textContent = msg;
     });
@@ -335,7 +343,59 @@ class EmberDropGame {
       sound.unlock(); sound.playClick();
       this.lobbyCamMode = this.lobbyCamMode === 'hero' ? 'flyover' : 'hero';
       ui.lobbyCamBtn.textContent = this.lobbyCamMode === 'hero' ? 'VIEW: HERO' : 'VIEW: MAP';
+      const inHero = this.lobbyCamMode === 'hero';
+      ui.lobbyRotateHint?.classList.toggle('hidden', !inHero);
+      ui.gameRoot?.classList.toggle('lobby-grab', inHero && this.state === 'LOBBY');
+      if (inHero) this.lobbyAvatarYaw = 0;
     });
+
+    // Interactive 360° drag/swipe to inspect lobby character from every angle
+    const beginLobbyDrag = (clientX) => {
+      if (this.state !== 'LOBBY' || this.lobbyCamMode !== 'hero') return false;
+      this.lobbyDragging = true;
+      this.lobbyDragLastX = clientX;
+      this.lobbySpinVel = 0;
+      ui.gameRoot?.classList.add('lobby-grabbing');
+      ui.lobbyRotateHint?.classList.add('faded');
+      return true;
+    };
+    const moveLobbyDrag = (clientX) => {
+      if (!this.lobbyDragging || this.state !== 'LOBBY') return;
+      const dx = clientX - this.lobbyDragLastX;
+      this.lobbyDragLastX = clientX;
+      const delta = dx * 0.011;
+      this.lobbyAvatarYaw += delta;
+      this.lobbySpinVel = delta * 50;
+    };
+    const endLobbyDrag = () => {
+      if (!this.lobbyDragging) return;
+      this.lobbyDragging = false;
+      ui.gameRoot?.classList.remove('lobby-grabbing');
+    };
+    ui.canvas.addEventListener('mousedown', (e) => {
+      if (e.button === 0 && beginLobbyDrag(e.clientX)) return;
+    });
+    window.addEventListener('mousemove', (e) => moveLobbyDrag(e.clientX));
+    window.addEventListener('mouseup', endLobbyDrag);
+    ui.canvas.addEventListener('touchstart', (e) => {
+      const t = e.changedTouches[0];
+      if (t && beginLobbyDrag(t.clientX)) this.lobbyTouchId = t.identifier;
+    }, { passive: true });
+    ui.canvas.addEventListener('touchmove', (e) => {
+      if (!this.lobbyDragging) return;
+      for (const t of e.changedTouches) {
+        if (t.identifier === this.lobbyTouchId) moveLobbyDrag(t.clientX);
+      }
+    }, { passive: true });
+    window.addEventListener('touchend', (e) => {
+      for (const t of e.changedTouches) {
+        if (t.identifier === this.lobbyTouchId) {
+          this.lobbyTouchId = null;
+          endLobbyDrag();
+        }
+      }
+    });
+    window.addEventListener('touchcancel', endLobbyDrag);
 
     ui.playSolo.addEventListener('click', () => {
       sound.unlock();
@@ -774,6 +834,9 @@ class EmberDropGame {
 
     // Update UI
     this.state = 'PLANE';
+    this.lobbyDragging = false;
+    ui.gameRoot?.classList.remove('lobby-grab', 'lobby-grabbing');
+    ui.lobbyRotateHint?.classList.add('hidden');
     ui.lobby.classList.add('hidden');
     ui.result.classList.add('hidden');
     ui.pause.classList.add('hidden');
@@ -805,6 +868,10 @@ class EmberDropGame {
     ui.zoneAlert.classList.add('hidden');
     ui.planePrompt.classList.add('hidden');
     ui.lobby.classList.remove('hidden');
+    const inHero = this.lobbyCamMode === 'hero';
+    ui.gameRoot?.classList.toggle('lobby-grab', inHero);
+    ui.lobbyRotateHint?.classList.toggle('hidden', !inHero);
+    ui.lobbyRotateHint?.classList.remove('faded');
   }
 
   spawnInitialLoot() {
@@ -2163,6 +2230,11 @@ class EmberDropGame {
     this.world.update(dt, this.elapsed, this.camera.position.y);
 
     if (this.state === 'LOBBY') {
+      if (!this.lobbyDragging && Math.abs(this.lobbySpinVel) > 0.001) {
+        this.lobbyAvatarYaw += this.lobbySpinVel * dt;
+        this.lobbySpinVel *= Math.pow(0.06, dt);
+      }
+      this.lobbyAvatar.rotation.y = Math.PI + this.lobbyAvatarYaw;
       animateCharacter(this.lobbyAvatar, dt, { speed: 0 });
       this.updateCamera(dt);
       this.renderer.render(this.scene, this.camera);

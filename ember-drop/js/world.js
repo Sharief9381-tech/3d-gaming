@@ -1079,6 +1079,7 @@ export class World {
     }
 
     // Bengaluru "Garden City" avenue trees lining MG Road, Brigade Rd, Kasturba Rd & Residency Rd!
+    const vs = this.poiById('vidhana');
     for (const seg of this.roadSegments) {
       const steps = Math.max(2, Math.floor(seg.len / 24));
       const nx = Math.cos(seg.ang);
@@ -1089,6 +1090,7 @@ export class World {
           if (rand() > 0.58) continue;
           const tx = seg.ax + (seg.bx - seg.ax) * t + nx * side * (seg.w * 0.5 + 1.0);
           const tz = seg.az + (seg.bz - seg.az) * t + nz * side * (seg.w * 0.5 + 1.0);
+          if (vs && Math.hypot(tx - vs.x, tz - (vs.z + 18)) < 34) continue;
           if (this.cityBlocks.some((b) => Math.abs(tx - b.x) < b.w * 0.5 + 1.5 && Math.abs(tz - b.z) < b.d * 0.5 + 1.5)) continue;
           this.addTree(tx, tz, rand() > 0.72);
         }
