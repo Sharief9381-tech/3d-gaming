@@ -25,6 +25,73 @@ let characterLoadPromise = null;
 const upgradeQueue = [];
 const statusListeners = [];
 
+// Shared math temporaries (zero per-frame allocations inside animateCharacter)
+const _tmpEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+const _tmpModelQ = new THREE.Quaternion();
+const _tmpDeltaQ = new THREE.Quaternion();
+const _tmpTargetQ = new THREE.Quaternion();
+
+// Canonical model-space Aim Pose offsets (YXZ order) used BOTH in animateCharacter
+// and attachWeaponToHand so any rifle/pistol barrel aligns dead forward (-Z) on ADS/fire.
+const AIM_POSE = {
+  rightShoulder: [0.04, 0.08, 0],
+  rightArm: [0.70, 0.14, -0.22],
+  rightForeArm: [0.62, 0.10, 0],
+};
+
+function getMuzzleZForWeapon(weaponId = 'ar') {
+  const type = WEAPONS[weaponId]?.type || 'ar';
+  if (type === 'pistol') return -0.15;
+  if (type === 'smg') return -0.49;
+  if (type === 'shotgun') return -0.71;
+  if (type === 'sniper') return -0.96;
+  return -0.69;
+}
+
+const RIG_BONE_KEYS = [
+  'hips', 'spine', 'spine1', 'spine2', 'neck', 'head',
+  'leftshoulder', 'leftarm', 'leftforearm', 'lefthand',
+  'rightshoulder', 'rightarm', 'rightforearm', 'righthand',
+  'leftupleg', 'leftleg', 'leftfoot', 'lefttoebase',
+  'rightupleg', 'rightleg', 'rightfoot', 'righttoebase',
+];
+
+function collectBoneRig(model) {
+  model.updateMatrixWorld(true);
+  const invModelWorldQ = model.getWorldQuaternion(new THREE.Quaternion()).invert();
+  const boneWorldQ = new THREE.Quaternion();
+  const rig = {};
+
+  model.traverse((obj) => {
+    if (!obj.isBone) return;
+    const key = (obj.name || '').replace(/^mixamorig:?/i, '').toLowerCase();
+    if (!RIG_BONE_KEYS.includes(key) || rig[key]) return;
+    obj.getWorldQuaternion(boneWorldQ);
+    const restModelQ = invModelWorldQ.clone().multiply(boneWorldQ);
+    rig[key] = {
+      bone: obj,
+      restLocalQ: obj.quaternion.clone(),
+      restModelQ,
+      restModelQInv: restModelQ.clone().invert(),
+    };
+  });
+
+  return rig;
+}
+
+function poseRigBone(entry, rx, ry, rz, alpha = 1) {
+  if (!entry) return;
+  _tmpEuler.set(rx, ry, rz, 'YXZ');
+  _tmpModelQ.setFromEuler(_tmpEuler);
+  _tmpDeltaQ.copy(entry.restModelQInv).multiply(_tmpModelQ).multiply(entry.restModelQ);
+  _tmpTargetQ.copy(entry.restLocalQ).multiply(_tmpDeltaQ);
+  if (alpha >= 0.999) {
+    entry.bone.quaternion.copy(_tmpTargetQ);
+  } else {
+    entry.bone.quaternion.slerp(_tmpTargetQ, alpha);
+  }
+}
+
 async function loadFirstWorkingGLB(loader, urls) {
   for (const url of urls) {
     try {
@@ -119,8 +186,8 @@ function isNonTintableHumanPart(name = '') {
   return /head|eye|teeth|hair|skin|beard|lash|brow|tongue|face/i.test(name);
 }
 
-function attachWeaponToHand(u, model, isHuman) {
-  const handBone = findRightHandBone(model);
+function attachWeaponToHand(u, model, boneRig, isHuman) {
+  const handBone = boneRig?.righthand?.bone || findRightHandBone(model);
   if (!handBone || !u.weaponMount) return;
 
   // Measure world scale of the right-hand bone so the rifle stays exact real-world size!
@@ -132,14 +199,34 @@ function attachWeaponToHand(u, model, isHuman) {
   if (u.weaponMount.parent) u.weaponMount.parent.remove(u.weaponMount);
   handBone.add(u.weaponMount);
 
-  // Align pistol grip snugly inside the right palm pointing naturally forward/down-ready
   u.weaponMount.scale.setScalar(invScale * 1.0);
-  if (isHuman) {
+
+  // Align weapon mathematically via rest-pose RightHand quaternion inverse of AIM_POSE:
+  // when RightShoulder/RightArm/RightForeArm reach AIM_POSE, barrel (-Z) points level forward & sights point +Y!
+  if (boneRig?.righthand) {
+    const qS = new THREE.Quaternion().setFromEuler(new THREE.Euler(...AIM_POSE.rightShoulder, 'YXZ'));
+    const qA = new THREE.Quaternion().setFromEuler(new THREE.Euler(...AIM_POSE.rightArm, 'YXZ'));
+    const qF = new THREE.Quaternion().setFromEuler(new THREE.Euler(...AIM_POSE.rightForeArm, 'YXZ'));
+    const aimChainInv = qS.multiply(qA).multiply(qF).invert();
+
+    // Seat the pistol grip (0, -0.05, +0.05 in weapon space) cleanly inside the closed right palm
+    u.weaponMount.quaternion.copy(boneRig.righthand.restModelQInv).multiply(aimChainInv);
+
+    const fingerChild = handBone.children.find((c) => /middle1|index1|ring1/i.test(c.name));
+    const palmLocal = fingerChild
+      ? fingerChild.position.clone().multiplyScalar(0.55)
+      : new THREE.Vector3(0.015, -0.072, -0.012).applyQuaternion(boneRig.righthand.restModelQInv).multiplyScalar(invScale);
+    const gripOffsetInHand = new THREE.Vector3(0, -0.052, 0.052).applyQuaternion(u.weaponMount.quaternion).multiplyScalar(invScale);
+    u.weaponMount.position.copy(palmLocal).sub(gripOffsetInHand);
+  } else if (isHuman) {
     u.weaponMount.position.set(0.01 * invScale, 0.08 * invScale, 0.02 * invScale);
     u.weaponMount.rotation.set(Math.PI * 0.44, 0.04, -0.04);
   } else {
     u.weaponMount.position.set(0.01 * invScale, 0.1 * invScale, 0.03 * invScale);
     u.weaponMount.rotation.set(Math.PI * 0.45, 0.1, 0);
+  }
+  if (u.muzzleFlash) {
+    u.muzzleFlash.position.set(0, 0.026, getMuzzleZForWeapon(u.currentWeaponId));
   }
   u.weaponMount.visible = true;
   u.weaponAttachedToBone = true;
@@ -212,17 +299,22 @@ function attachRealSoldierModel(root, skinId) {
     if (actions.idle) actions.idle.play();
   }
 
+  // Collect Mixamo/RPM bone rig & rest orientations BEFORE any procedural animation
+  const boneRig = collectBoneRig(model);
+
   // Grip weapon inside the actual RightHand bone so it NEVER floats in mid-air!
-  attachWeaponToHand(u, model, isHuman);
+  attachWeaponToHand(u, model, boneRig, isHuman);
   u.weaponMount.visible = true;
 
   u.isRealSoldier = true;
   u.isTrueHuman = isHuman;
   u.realHolder = realHolder;
   u.realMats = realMats;
+  u.boneRig = boneRig;
   u.mixer = mixer;
   u.actions = actions;
   u.activeAnim = 'idle';
+  u.animState = { speed: 0, sprint: 0, aim: 0, crouch: 0, air: 0, drop: 0, reload: 0, recoil: 0 };
 }
 
 function createWeaponMesh(weaponId = 'ar') {
@@ -563,9 +655,179 @@ export function setCharacterWeapon(root, weaponId) {
   const next = createWeaponMesh(weaponId);
   u.gunMesh = next;
   u.weaponMount.add(next);
+  if (u.muzzleFlash) {
+    u.muzzleFlash.position.set(0, 0.026, getMuzzleZForWeapon(weaponId));
+  }
 }
 
-export function animateCharacter(root, dt, { speed = 0, crouch = false, dropping = false, camera = null, hpRatio = 1, showBar = false } = {}) {
+function animateRealHumanRig(u, dt, { speed = 0, sprint = false, aim = false, firing = false, reloading = false, crouch = false, grounded = true, dropping = false, aimPitch = 0 } = {}) {
+  const rig = u.boneRig;
+  if (!rig) return;
+
+  const st = u.animState || (u.animState = { speed: 0, sprint: 0, aim: 0, crouch: 0, air: 0, drop: 0, reload: 0, recoil: 0 });
+  const blend = Math.min(1, dt * 12);
+  const slowBlend = Math.min(1, dt * 8);
+
+  const wantAir = !grounded && !dropping ? 1 : 0;
+  const wantDrop = dropping ? 1 : 0;
+  const wantCrouch = crouch && !dropping && !wantAir ? 1 : 0;
+  const wantAim = (aim || firing) && !dropping ? 1 : 0;
+  const wantReload = reloading && !dropping && !wantAim ? 1 : 0;
+  const wantSprint = (!wantAim && !wantCrouch && !wantAir && !wantDrop && (sprint || speed > 10.6)) ? 1 : 0;
+
+  st.speed = THREE.MathUtils.lerp(st.speed, dropping ? 0 : speed, blend);
+  st.sprint = THREE.MathUtils.lerp(st.sprint, wantSprint, blend);
+  st.aim = THREE.MathUtils.lerp(st.aim, wantAim, Math.min(1, dt * 16));
+  st.crouch = THREE.MathUtils.lerp(st.crouch, wantCrouch, blend);
+  st.air = THREE.MathUtils.lerp(st.air, wantAir, Math.min(1, dt * 14));
+  st.drop = THREE.MathUtils.lerp(st.drop, wantDrop, slowBlend);
+  st.reload = THREE.MathUtils.lerp(st.reload, wantReload, blend);
+  if (u.muzzleFlash?.visible) {
+    st.recoil = 1;
+  } else {
+    st.recoil = Math.max(0, st.recoil - dt * 9);
+  }
+
+  const moveBlend = THREE.MathUtils.clamp(st.speed / 4.2, 0, 1);
+  const onGroundMove = moveBlend * (1 - st.air) * (1 - st.drop);
+  const cycleFreq = st.speed > 0.45 ? THREE.MathUtils.clamp(6.2 + st.speed * 0.56, 6.5, 14.5) : 2.1;
+  u.animPhase += dt * cycleFreq;
+
+  const ph = u.animPhase;
+  const s = Math.sin(ph);
+  const c = Math.cos(ph);
+  const breath = Math.sin(ph * 0.9);
+  const wType = WEAPONS[u.currentWeaponId]?.type || 'ar';
+  const isPistol = wType === 'pistol';
+  const smooth = Math.min(1, dt * 18);
+
+  // Pelvis vertical offset: double-step bounce while running + hip drop in crouch so feet keep ground contact
+  const strideBob = onGroundMove > 0.05 ? Math.abs(c) * THREE.MathUtils.lerp(0.036, 0.062, st.sprint) * onGroundMove : breath * 0.008;
+  const targetPivotY = strideBob - st.crouch * 0.28 + st.air * 0.08;
+  u.bodyPivot.position.y = THREE.MathUtils.lerp(u.bodyPivot.position.y, targetPivotY, blend);
+
+  // 1. HIPS & SPINE & HEAD
+  const hipYaw = -s * onGroundMove * THREE.MathUtils.lerp(0.06, 0.11, st.sprint);
+  const hipRoll = c * onGroundMove * st.sprint * 0.035;
+  poseRigBone(rig.hips, st.crouch * 0.08 - st.sprint * onGroundMove * 0.05, hipYaw, hipRoll, smooth);
+
+  const forwardLean = -(st.sprint * onGroundMove * 0.18 + onGroundMove * 0.05 + st.crouch * 0.14 * (1 - st.aim * 0.85));
+  const upperTwist = s * onGroundMove * THREE.MathUtils.lerp(0.04, 0.09, st.sprint) * (1 - st.aim * 0.75);
+  const pitchShare = st.aim * THREE.MathUtils.clamp(aimPitch, -0.7, 0.65);
+
+  poseRigBone(rig.spine, forwardLean * 0.45 + pitchShare * 0.12, upperTwist * 0.4, 0, smooth);
+  poseRigBone(rig.spine1, forwardLean * 0.45 + pitchShare * 0.18 + (1 - moveBlend) * breath * 0.015, upperTwist * 0.6, 0, smooth);
+  poseRigBone(rig.spine2, forwardLean * 0.10 + pitchShare * 0.25 + (1 - moveBlend) * breath * 0.02, -st.aim * 0.10, 0, smooth);
+  poseRigBone(rig.neck, -forwardLean * 0.45 + pitchShare * 0.18, 0, 0, smooth);
+  poseRigBone(rig.head, -forwardLean * 0.45 + pitchShare * 0.25 + (1 - moveBlend) * Math.sin(ph * 0.5) * 0.025, (1 - moveBlend) * (1 - st.aim) * Math.sin(ph * 0.35) * 0.06, 0, smooth);
+
+  // 2. LEGS (Thighs +X forward, Knees ALWAYS <= 0 backward bend, Feet level)
+  const swingAmp = onGroundMove * THREE.MathUtils.lerp(0.48, 0.84, st.sprint) * (1 - 0.34 * st.crouch);
+  const thighBase = st.crouch * 0.64 + st.air * 0.32 - st.drop * 0.06;
+
+  let lThighX = thighBase + s * swingAmp + (1 - onGroundMove) * 0.04;
+  let rThighX = thighBase - s * swingAmp - (1 - onGroundMove) * 0.04;
+
+  // Knee bends peak during each leg's forward swing (when derivative cos > 0 for Left, -cos > 0 for Right)
+  const lSwingKnee = Math.max(0, c * 0.85 + s * 0.30);
+  const rSwingKnee = Math.max(0, -c * 0.85 - s * 0.30);
+  const kneeAmp = THREE.MathUtils.lerp(0.64, 1.08, st.sprint) * onGroundMove;
+  let lKneeX = -(0.06 + st.crouch * 1.18 + st.air * 0.72 + lSwingKnee * kneeAmp);
+  let rKneeX = -(0.06 + st.crouch * 1.18 + st.air * 0.46 + rSwingKnee * kneeAmp);
+
+  if (st.drop > 0.02) {
+    const sway = Math.sin(ph * 1.15) * 0.09;
+    lThighX = THREE.MathUtils.lerp(lThighX, -0.16 + sway, st.drop);
+    rThighX = THREE.MathUtils.lerp(rThighX, 0.08 - sway, st.drop);
+    lKneeX = THREE.MathUtils.lerp(lKneeX, -0.42, st.drop);
+    rKneeX = THREE.MathUtils.lerp(rKneeX, -0.56, st.drop);
+  }
+
+  lKneeX = THREE.MathUtils.clamp(lKneeX, -1.65, -0.04);
+  rKneeX = THREE.MathUtils.clamp(rKneeX, -1.65, -0.04);
+
+  poseRigBone(rig.leftupleg, lThighX, 0, -0.03 * (1 - st.crouch), smooth);
+  poseRigBone(rig.rightupleg, rThighX, 0, 0.03 * (1 - st.crouch), smooth);
+  poseRigBone(rig.leftleg, lKneeX, 0, 0, smooth);
+  poseRigBone(rig.rightleg, rKneeX, 0, 0, smooth);
+
+  const lFootX = THREE.MathUtils.clamp(st.crouch * 0.54 + onGroundMove * (s * 0.22 - Math.max(0, -s) * 0.26) - st.air * 0.24 - st.drop * 0.25, -0.55, 0.65);
+  const rFootX = THREE.MathUtils.clamp(st.crouch * 0.54 + onGroundMove * (-s * 0.22 - Math.max(0, s) * 0.26) - st.air * 0.18 - st.drop * 0.22, -0.55, 0.65);
+  poseRigBone(rig.leftfoot, lFootX, 0, 0, smooth);
+  poseRigBone(rig.rightfoot, rFootX, 0, 0, smooth);
+
+  // 3. RIGHT ARM & WEAPON GRIP (Ready -> Sprint -> Aim/Shoot -> Reload -> Parachute)
+  const armBob = s * onGroundMove * 0.06;
+  const rShReady = [0.02, 0.06, 0];
+  const rArmReady = [0.24 + onGroundMove * 0.12 + armBob, 0.30, -0.22];
+  const rForeReady = [0.80, 0.26, 0];
+
+  const sprintSwingR = isPistol ? s * 0.64 : s * 0.22;
+  const rArmSprint = [0.20 + sprintSwingR, isPistol ? 0.08 : 0.46, -0.24];
+  const rForeSprint = [0.92, isPistol ? 0.06 : 0.34, 0];
+
+  let rSx = THREE.MathUtils.lerp(rShReady[0], AIM_POSE.rightShoulder[0], st.aim);
+  let rSy = THREE.MathUtils.lerp(rShReady[1], AIM_POSE.rightShoulder[1], st.aim);
+  let rSz = 0;
+
+  let rAx = THREE.MathUtils.lerp(THREE.MathUtils.lerp(rArmReady[0], rArmSprint[0], st.sprint), AIM_POSE.rightArm[0] + st.recoil * 0.14 + pitchShare * 0.48, st.aim);
+  let rAy = THREE.MathUtils.lerp(THREE.MathUtils.lerp(rArmReady[1], rArmSprint[1], st.sprint), AIM_POSE.rightArm[1], st.aim);
+  let rAz = THREE.MathUtils.lerp(THREE.MathUtils.lerp(rArmReady[2], rArmSprint[2], st.sprint), AIM_POSE.rightArm[2], st.aim);
+
+  let rFx = THREE.MathUtils.lerp(THREE.MathUtils.lerp(rForeReady[0], rForeSprint[0], st.sprint), AIM_POSE.rightForeArm[0] - st.recoil * 0.18, st.aim) + st.reload * 0.22;
+  let rFy = THREE.MathUtils.lerp(THREE.MathUtils.lerp(rForeReady[1], rForeSprint[1], st.sprint), AIM_POSE.rightForeArm[1], st.aim) + st.reload * 0.26;
+  const rFz = 0;
+
+  // 4. LEFT ARM (Support forend for rifles, sprinter arm pump during Sprint, risers on Parachute!)
+  const lArmIdle = isPistol
+    ? [0.06 - s * onGroundMove * 0.34, -0.04, 0.18]
+    : [THREE.MathUtils.lerp(0.18, 0.44, moveBlend) - s * onGroundMove * 0.14, THREE.MathUtils.lerp(-0.18, -0.44, moveBlend), 0.22];
+  const lForeIdle = isPistol
+    ? [0.34 + Math.max(0, -s) * onGroundMove * 0.32, 0, 0]
+    : [THREE.MathUtils.lerp(0.46, 0.84, moveBlend), THREE.MathUtils.lerp(-0.08, -0.20, moveBlend), 0];
+
+  const lArmSprint = [0.16 - s * 0.72, -0.08, 0.24];
+  const lForeSprint = [0.96 + Math.max(0, -s) * 0.30, -0.10, 0];
+
+  const lArmAim = [0.68 + pitchShare * 0.48, isPistol ? -0.44 : -0.54, 0.28];
+  const lForeAim = [isPistol ? 0.74 : 0.88 - st.recoil * 0.10, isPistol ? -0.28 : -0.24, 0];
+
+  let lAx = THREE.MathUtils.lerp(THREE.MathUtils.lerp(lArmIdle[0], lArmSprint[0], st.sprint), lArmAim[0], st.aim) + st.reload * 0.36;
+  let lAy = THREE.MathUtils.lerp(THREE.MathUtils.lerp(lArmIdle[1], lArmSprint[1], st.sprint), lArmAim[1], st.aim) - st.reload * 0.28;
+  let lAz = THREE.MathUtils.lerp(THREE.MathUtils.lerp(lArmIdle[2], lArmSprint[2], st.sprint), lArmAim[2], st.aim);
+
+  let lFx = THREE.MathUtils.lerp(THREE.MathUtils.lerp(lForeIdle[0], lForeSprint[0], st.sprint), lForeAim[0], st.aim) + st.reload * 0.42;
+  let lFy = THREE.MathUtils.lerp(THREE.MathUtils.lerp(lForeIdle[1], lForeSprint[1], st.sprint), lForeAim[1], st.aim);
+  let lLz = 0;
+
+  if (st.drop > 0.02) {
+    rSx = THREE.MathUtils.lerp(rSx, 0, st.drop);
+    rSy = THREE.MathUtils.lerp(rSy, 0, st.drop);
+    rSz = THREE.MathUtils.lerp(rSz, 0.15, st.drop);
+    rAx = THREE.MathUtils.lerp(rAx, 0.28, st.drop);
+    rAy = THREE.MathUtils.lerp(rAy, 0.05, st.drop);
+    rAz = THREE.MathUtils.lerp(rAz, 1.52, st.drop);
+    rFx = THREE.MathUtils.lerp(rFx, 0.72, st.drop);
+    rFy = THREE.MathUtils.lerp(rFy, 0.18, st.drop);
+
+    lAx = THREE.MathUtils.lerp(lAx, 0.28, st.drop);
+    lAy = THREE.MathUtils.lerp(lAy, -0.05, st.drop);
+    lAz = THREE.MathUtils.lerp(lAz, -1.52, st.drop);
+    lFx = THREE.MathUtils.lerp(lFx, 0.72, st.drop);
+    lFy = THREE.MathUtils.lerp(lFy, -0.18, st.drop);
+    lLz = THREE.MathUtils.lerp(lLz, 0, st.drop);
+  }
+
+  poseRigBone(rig.rightshoulder, rSx, rSy, rSz, smooth);
+  poseRigBone(rig.rightarm, rAx, rAy, rAz, smooth);
+  poseRigBone(rig.rightforearm, rFx, rFy, rFz, smooth);
+
+  poseRigBone(rig.leftshoulder, 0.02, -0.08 * st.aim, 0, smooth);
+  poseRigBone(rig.leftarm, lAx, lAy, lAz, smooth);
+  poseRigBone(rig.leftforearm, lFx, lFy, lLz, smooth);
+}
+
+export function animateCharacter(root, dt, { speed = 0, sprint = false, aim = false, firing = false, reloading = false, crouch = false, grounded = true, dropping = false, aimPitch = 0, camera = null, hpRatio = 1, showBar = false } = {}) {
   const u = root.userData;
 
   if (u.flashTimer > 0) {
@@ -584,7 +846,7 @@ export function animateCharacter(root, dt, { speed = 0, crouch = false, dropping
 
   if (u.muzzleFlash.visible) u.muzzleFlash.rotation.z += dt * 45;
   u.parachute.visible = dropping;
-  if (u.shadowDisc) u.shadowDisc.visible = !dropping && root.position.y < 0.8 && (u.isRealSoldier || u.proceduralBody?.visible);
+  if (u.shadowDisc) u.shadowDisc.visible = !dropping && grounded && (u.isRealSoldier || u.proceduralBody?.visible);
   u.bodyPivot.rotation.x = THREE.MathUtils.lerp(u.bodyPivot.rotation.x, dropping ? 0.14 : 0, Math.min(1, dt * 8));
 
   if (u.isRealSoldier && u.mixer && u.actions) {
@@ -598,8 +860,9 @@ export function animateCharacter(root, dt, { speed = 0, crouch = false, dropping
     }
     u.mixer.update(dt);
     u.bodyPivot.position.y = THREE.MathUtils.lerp(u.bodyPivot.position.y, crouch ? -0.28 : 0, Math.min(1, dt * 12));
+  } else if (u.isRealSoldier && u.boneRig) {
+    animateRealHumanRig(u, dt, { speed, sprint, aim, firing, reloading, crouch, grounded, dropping, aimPitch });
   } else if (u.isRealSoldier) {
-    // Graceful procedural breathing / stride bob if animation retarget wasn't available
     u.animPhase += dt * (speed > 0.5 ? Math.min(12, 4.5 + speed * 0.85) : 2.1);
     const bob = speed > 0.5 ? Math.abs(Math.sin(u.animPhase)) * 0.045 : Math.sin(u.animPhase) * 0.012;
     u.bodyPivot.position.y = THREE.MathUtils.lerp(u.bodyPivot.position.y, (crouch ? -0.28 : 0) + bob, Math.min(1, dt * 10));

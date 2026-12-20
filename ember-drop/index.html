@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;600;700&family=Teko:wght@500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="styles.css?v=9" />
+  <link rel="stylesheet" href="styles.css?v=10" />
   <script type="importmap">
     {
       "imports": {
@@ -190,8 +190,11 @@
         </div>
       </div>
 
-      <!-- Bottom Center: Health & Shield -->
+      <!-- Bottom Center: Health, Shield & Sprint Indicator -->
       <div class="hud-bottomcenter">
+        <div class="hud-sprint-row">
+          <button id="btn-hud-sprint" class="hud-sprint-pill" title="Toggle Auto-Sprint (= or Double-Tap W)">RUN [SHIFT / =]</button>
+        </div>
         <div class="bar-row">
           <span class="bar-tag">SHIELD</span>
           <div class="bar-track bar-armor">
@@ -220,6 +223,7 @@
 
       <!-- Touch Controls (Mobile / Tablet) -->
       <div id="touch-controls" class="hidden">
+        <button id="tbtn-sprint" class="tbtn tbtn-sprint">RUN</button>
         <div id="touch-move-zone" class="touch-joystick">
           <div id="touch-move-knob" class="touch-knob"></div>
         </div>
@@ -298,6 +302,6 @@
     <div id="map-attribution" class="map-attribution">Imagery © Esri · Map data © OpenStreetMap · Central Bengaluru 12.976°N, 77.598°E</div>
   </div>
 
-  <script type="module" src="js/game.js?v=12"></script>
+  <script type="module" src="js/game.js?v=13"></script>
 </body>
 </html>

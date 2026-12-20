@@ -10,7 +10,7 @@ import { sound } from './audio.js';
 import {
   createCharacterMesh, setCharacterSkin, setCharacterWeapon,
   animateCharacter, triggerHitFlash, preloadRealSoldier,
-} from './character.js?v=12';
+} from './character.js?v=13';
 import { World, getTerrainHeight, getNearestPOI } from './world.js?v=12';
 import { NetManager } from './net.js';
 
@@ -74,6 +74,7 @@ const ui = {
   hpNum: $('hud-hp-num'),
   armorFill: $('hud-armor-fill'),
   armorNum: $('hud-armor-num'),
+  sprintBtn: $('btn-hud-sprint'),
   weaponSlots: $('weapon-slots'),
   ammoMag: $('hud-ammo-mag'),
   ammoReserve: $('hud-ammo-reserve'),
@@ -89,6 +90,7 @@ const ui = {
   touchKnob: $('touch-move-knob'),
   touchAim: $('touch-aim-zone'),
   tbtnDrop: $('tbtn-drop'),
+  tbtnSprint: $('tbtn-sprint'),
   resBanner: $('result-banner'),
   resRank: $('result-rank'),
   resKiller: $('result-killer'),
@@ -105,7 +107,8 @@ class EmberDropGame {
     this.state = 'LOBBY'; // LOBBY | PLANE | DROPPING | PLAYING | RESULT
     this.selectedSkin = SKINS[0].id;
     this.playerName = 'STRIKER';
-    this.isTouch = ('ontouchstart' in window) || navigator.maxTouchPoints > 0;
+    const coarsePointer = window.matchMedia?.('(pointer: coarse)')?.matches;
+    this.isTouch = Boolean(coarsePointer || (('ontouchstart' in window) && window.innerWidth <= 1024));
 
     // Renderer & Scene
     this.renderer = new THREE.WebGLRenderer({ canvas: ui.canvas, antialias: true, powerPreference: 'high-performance' });
@@ -186,6 +189,10 @@ class EmberDropGame {
     this.keys = new Set();
     this.firing = false;
     this.ads = false;
+    this.autoRun = false;
+    this.lastWTap = 0;
+    this.isSprinting = false;
+    this.camEyeY = null;
     this.yaw = 0;
     this.pitch = -0.06;
     this.touchMoveVec = { x: 0, y: 0 };
@@ -453,6 +460,10 @@ class EmberDropGame {
     // Utility click buttons
     $('btn-util-heal').addEventListener('click', () => this.tryHeal());
     $('btn-util-gloo').addEventListener('click', () => this.tryGlooWall());
+    ui.sprintBtn?.addEventListener('click', () => {
+      this.autoRun = !this.autoRun;
+      ui.sprintBtn.blur();
+    });
 
     // Keyboard
     window.addEventListener('keydown', (e) => {
@@ -475,17 +486,30 @@ class EmberDropGame {
         return;
       }
       if (this.state === 'PLANE' && (k === 'KeyF' || k === 'Space')) {
+        e.preventDefault();
         this.jumpFromPlane();
         return;
       }
       if (this.state !== 'PLAYING' && this.state !== 'DROPPING') return;
+
+      if (k === 'Space') e.preventDefault();
+      if (k === 'KeyW' && !e.repeat) {
+        const now = performance.now();
+        if (now - this.lastWTap < 280) this.autoRun = true;
+        this.lastWTap = now;
+      }
+      if (k === 'KeyS' || k === 'ArrowDown') this.autoRun = false;
+      if ((k === 'Equal' || k === 'Backquote') && !e.repeat) this.autoRun = !this.autoRun;
 
       if (k === 'KeyR') this.startReload();
       if (k === 'KeyG' || k === 'KeyQ') this.tryGlooWall();
       if (k === 'KeyH' || k === 'KeyB') this.tryHeal();
       if (k === 'KeyC') {
         const me = this.getMe();
-        if (me) me.crouch = !me.crouch;
+        if (me) {
+          me.crouch = !me.crouch;
+          if (me.crouch) this.autoRun = false;
+        }
       }
       if (k === 'Digit1') this.switchSlot(0);
       if (k === 'Digit2') this.switchSlot(1);
@@ -620,6 +644,7 @@ class EmberDropGame {
     bindHold('tbtn-gloo', () => this.tryGlooWall());
     bindHold('tbtn-heal', () => this.tryHeal());
     bindHold('tbtn-drop', () => this.jumpFromPlane());
+    bindHold('tbtn-sprint', () => { this.autoRun = !this.autoRun; });
   }
 
   updateTouchMove(t) {
@@ -834,6 +859,9 @@ class EmberDropGame {
 
     // Update UI
     this.state = 'PLANE';
+    this.autoRun = false;
+    this.isSprinting = false;
+    this.camEyeY = null;
     this.lobbyDragging = false;
     ui.gameRoot?.classList.remove('lobby-grab', 'lobby-grabbing');
     ui.lobbyRotateHint?.classList.add('hidden');
@@ -857,6 +885,9 @@ class EmberDropGame {
     this.paused = false;
     this.firing = false;
     this.ads = false;
+    this.autoRun = false;
+    this.isSprinting = false;
+    this.camEyeY = null;
     document.exitPointerLock?.();
     ui.hud.classList.add('hidden');
     ui.pause.classList.add('hidden');
@@ -1408,9 +1439,12 @@ class EmberDropGame {
     let ix = this.touchMoveVec.x;
     let iz = this.touchMoveVec.y;
     if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) iz -= 1;
-    if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) iz += 1;
+    if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) { iz += 1; this.autoRun = false; }
     if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) ix -= 1;
     if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) ix += 1;
+    if (this.autoRun && Math.abs(iz) < 0.05 && Math.abs(ix) < 0.05 && !this.touchMoveId) {
+      iz = -1;
+    }
 
     const len = Math.hypot(ix, iz);
     if (len > 1) { ix /= len; iz /= len; }
@@ -1431,20 +1465,28 @@ class EmberDropGame {
       const gy = getTerrainHeight(me.pos.x, me.pos.z);
       if (me.pos.y <= gy) {
         me.pos.y = gy;
+        me.vel.y = 0;
         me.dropping = false;
         me.grounded = true;
         this.state = 'PLAYING';
         this.pitch = -0.05;
+        this.world.resolveMovement(me.pos, PLAYER_RADIUS, PLAYER_HEIGHT);
         sound.playFootstep();
       }
       me.mesh.position.copy(me.pos);
       me.mesh.rotation.y = me.yaw;
-      animateCharacter(me.mesh, dt, { dropping: true });
+      animateCharacter(me.mesh, dt, { dropping: true, grounded: false, aimPitch: this.pitch });
       return;
     }
 
-    const sprinting = (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight')) && !this.ads && !me.crouch && iz < -0.1;
-    const baseSpeed = me.healTimer > 0 ? 3.8 : me.crouch ? 5.2 : this.ads ? 6.0 : sprinting ? 13.5 : 9.8;
+    const shiftHeld = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
+    const joySprint = Boolean(this.touchMoveId && len > 0.78 && iz < -0.62);
+    const sprinting = (shiftHeld || this.autoRun || joySprint) && !this.ads && !this.firing && !me.crouch && me.healTimer <= 0 && iz < -0.15;
+    this.isSprinting = sprinting && me.grounded;
+    ui.sprintBtn?.classList.toggle('active', this.isSprinting || this.autoRun);
+    ui.tbtnSprint?.classList.toggle('active', this.isSprinting || this.autoRun);
+
+    const baseSpeed = me.healTimer > 0 ? 3.8 : me.crouch ? 5.2 : this.ads ? 6.0 : sprinting ? 13.6 : 9.8;
 
     me.pos.x += moveX * baseSpeed * dt;
     me.pos.z += moveZ * baseSpeed * dt;
@@ -1465,15 +1507,39 @@ class EmberDropGame {
       me.pos.y = gy;
       me.vel.y = 0;
       me.grounded = true;
+    } else if (me.pos.y > gy + 0.08) {
+      me.grounded = false;
     }
 
     this.world.resolveMovement(me.pos, PLAYER_RADIUS, me.crouch ? CROUCH_HEIGHT : PLAYER_HEIGHT);
-    me.yaw = this.yaw;
+
+    // Free Fire third-person body turn: sprint smoothly into move vector, snap toward crosshair on ADS/Fire!
+    const moveMag = Math.hypot(moveX, moveZ);
+    if (this.ads || this.firing || me.muzzleTimer > 0) {
+      me.yaw = this.yaw;
+    } else if (moveMag > 0.08) {
+      const moveYaw = Math.atan2(-moveX, -moveZ);
+      const diff = Math.atan2(Math.sin(moveYaw - me.yaw), Math.cos(moveYaw - me.yaw));
+      me.yaw += diff * Math.min(1, dt * 14);
+    } else {
+      const diff = Math.atan2(Math.sin(this.yaw - me.yaw), Math.cos(this.yaw - me.yaw));
+      me.yaw += diff * Math.min(1, dt * 10);
+    }
+
     me.mesh.position.copy(me.pos);
     me.mesh.rotation.y = me.yaw;
 
-    const speed = Math.hypot(moveX, moveZ) * baseSpeed;
-    animateCharacter(me.mesh, dt, { speed, crouch: me.crouch });
+    const speed = moveMag * baseSpeed;
+    animateCharacter(me.mesh, dt, {
+      speed,
+      sprint: sprinting,
+      aim: this.ads || me.muzzleTimer > 0,
+      firing: this.firing,
+      reloading: me.reloadTimer > 0,
+      crouch: me.crouch,
+      grounded: me.grounded,
+      aimPitch: this.pitch,
+    });
 
     // Footstep SFX
     if (me.grounded && speed > 2) {
@@ -1631,9 +1697,10 @@ class EmberDropGame {
           bot.dropping = false;
           bot.grounded = true;
           bot.vel.set(0, 0, 0);
+          this.world.resolveMovement(bot.pos, PLAYER_RADIUS, PLAYER_HEIGHT);
         }
         bot.mesh.position.copy(bot.pos);
-        animateCharacter(bot.mesh, dt, { dropping: true });
+        animateCharacter(bot.mesh, dt, { dropping: true, grounded: false });
         continue;
       }
 
@@ -1744,6 +1811,10 @@ class EmberDropGame {
       bot.mesh.rotation.y = bot.yaw;
       animateCharacter(bot.mesh, dt, {
         speed: moveSpeed,
+        sprint: moveSpeed > 8.5,
+        aim: Boolean(target),
+        firing: bot.muzzleTimer > 0,
+        grounded: true,
         camera: this.camera,
         hpRatio: bot.hp / (bot.maxHp || PLAYER_MAX_HP),
         showBar: true,
@@ -1767,7 +1838,10 @@ class EmberDropGame {
       const spd = a.pos.distanceTo(prev) / Math.max(0.001, dt);
       animateCharacter(a.mesh, dt, {
         speed: spd,
+        sprint: spd > 10.6,
+        aim: a.muzzleTimer > 0,
         crouch: a.crouch,
+        grounded: !a.dropping,
         dropping: a.dropping,
         camera: this.camera,
         hpRatio: a.hp / (a.maxHp || PLAYER_MAX_HP),
@@ -1813,12 +1887,15 @@ class EmberDropGame {
     if (!me) return;
 
     const active = this.getActiveWeapon(me);
-    const targetFov = this.ads && active ? WEAPONS[active.weaponId].adsFov : 64;
-    this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, targetFov, Math.min(1, dt * 12));
+    const targetFov = this.ads && active ? WEAPONS[active.weaponId].adsFov : this.isSprinting ? 68.5 : 64;
+    this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, targetFov, Math.min(1, dt * (this.isSprinting ? 8 : 12)));
     this.camera.updateProjectionMatrix();
 
-    const eyeY = me.pos.y + (me.crouch ? 1.22 : 1.62);
-    const dist = me.dropping ? 7.8 : this.ads ? 2.2 : 4.6;
+    const rawEyeY = me.pos.y + (me.crouch ? 1.18 : 1.60);
+    if (this.camEyeY === null) this.camEyeY = rawEyeY;
+    else this.camEyeY = THREE.MathUtils.lerp(this.camEyeY, rawEyeY, Math.min(1, dt * 16));
+    const eyeY = this.camEyeY;
+    const dist = me.dropping ? 7.8 : this.ads ? 2.2 : this.isSprinting ? 4.85 : 4.55;
     const shoulder = me.dropping ? 0 : this.ads ? 0.55 : 0.72;
 
     const rightX = Math.cos(this.yaw);
