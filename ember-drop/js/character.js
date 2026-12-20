@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { clone as cloneSkinned } from 'three/addons/utils/SkeletonUtils.js';
-import { SKINS, WEAPONS } from './config.js?v=9';
+import { SKINS, WEAPONS } from './config.js?v=10';
 
 // Real human avatar with face, skin, hair, eyes & casual clothes (official Three.js repo, 1.8 MB!)
 const HUMAN_GLB_URLS = [
@@ -271,7 +271,17 @@ function attachRealSoldierModel(root, skinId) {
           cloned.roughness = Math.max(0.45, Math.min(0.85, cloned.roughness ?? 0.68));
         }
         obj.material = cloned;
-        realMats.push({ mat: cloned, origColor: cloned.color.clone(), isSkinOrFace });
+        realMats.push({
+          mat: cloned,
+          mesh: obj,
+          meshName: (obj.name || '').toLowerCase(),
+          matName: (cloned.name || '').toLowerCase(),
+          origColor: cloned.color.clone(),
+          origMetalness: cloned.metalness,
+          origRoughness: cloned.roughness,
+          origVisible: obj.visible,
+          isSkinOrFace,
+        });
       }
     }
   });
@@ -485,127 +495,7 @@ function makeSoftShadowTexture() {
 
 const SOFT_SHADOW_TEX = makeSoftShadowTexture();
 
-let cachedBhaiCardTex = null;
 let cachedBhaiLabelTex = null;
-
-function makeBhaiCardTexture() {
-  if (cachedBhaiCardTex) return cachedBhaiCardTex;
-  const w = 1024;
-  const h = 256;
-  const c = document.createElement('canvas');
-  c.width = w;
-  c.height = h;
-  const ctx = c.getContext('2d');
-
-  // White background + subtle top dot-grid strip matching the uploaded screenshot
-  ctx.fillStyle = '#fafafa';
-  ctx.fillRect(0, 0, w, h);
-  ctx.fillStyle = '#e5e7eb';
-  for (let gx = 8; gx < w; gx += 16) {
-    for (let gy = 8; gy < 28; gy += 12) {
-      ctx.fillRect(gx, gy, 2, 2);
-    }
-  }
-
-  // Dark marquee banner bar
-  const barY = 26;
-  const barH = 48;
-  ctx.fillStyle = '#090d14';
-  ctx.fillRect(0, barY, w, barH);
-
-  const items = [
-    'AI & LLM PIPELINES',
-    'SECURITY ENGINEERING',
-    'CLINICAL NLP SYSTEMS',
-    'KINETIC LABS',
-    'FULL-STACK PLATFORMS',
-  ];
-  ctx.font = '700 13px "Courier New", ui-monospace, monospace';
-  ctx.textBaseline = 'middle';
-  let mx = 24;
-  const my = barY + barH / 2 + 1;
-  const drawStar = (sx, sy, r) => {
-    ctx.fillStyle = '#10b981';
-    ctx.beginPath();
-    ctx.moveTo(sx, sy - r);
-    ctx.quadraticCurveTo(sx + r * 0.18, sy - r * 0.18, sx + r, sy);
-    ctx.quadraticCurveTo(sx + r * 0.18, sy + r * 0.18, sx, sy + r);
-    ctx.quadraticCurveTo(sx - r * 0.18, sy + r * 0.18, sx - r, sy);
-    ctx.quadraticCurveTo(sx - r * 0.18, sy - r * 0.18, sx, sy - r);
-    ctx.closePath();
-    ctx.fill();
-  };
-  for (const label of items) {
-    drawStar(mx + 5, my, 5.5);
-    mx += 20;
-    ctx.fillStyle = '#f8fafc';
-    for (let i = 0; i < label.length; i++) {
-      const ch = label[i];
-      ctx.fillText(ch, mx, my);
-      mx += ctx.measureText(ch).width + 0.9;
-    }
-    mx += 22;
-  }
-
-  // Clean pure white lower section
-  ctx.fillStyle = '#ffffff';
-  ctx.fillRect(0, barY + barH, w, h - (barY + barH));
-
-  // High-contrast eyebrow: "01 · SHIPPED SYSTEMS"
-  ctx.font = '700 16px "Courier New", ui-monospace, monospace';
-  ctx.fillStyle = '#1d4ed8';
-  ctx.textAlign = 'left';
-  ctx.textBaseline = 'alphabetic';
-  ctx.fillText('01  ·  SHIPPED SYSTEMS', 40, 146);
-
-  // Crisp headline sized with generous breathing room before filter pills
-  ctx.font = '700 33px Inter, system-ui, -apple-system, sans-serif';
-  ctx.fillStyle = '#0a0d14';
-  ctx.fillText('Engineered for real-world scale.', 40, 206);
-
-  // Filter pills on the right: All | Full-Stack | AI / ML | Security (zero overlap!)
-  const pills = [
-    { text: 'All', active: true, pw: 54 },
-    { text: 'Full-Stack', active: false, pw: 96 },
-    { text: 'AI / ML', active: false, pw: 78 },
-    { text: 'Security', active: false, pw: 86 },
-  ];
-  const pillH = 38;
-  const pillY = 176;
-  const totalW = pills.reduce((sum, p) => sum + p.pw, 0) + (pills.length - 1) * 10;
-  let px = w - 34 - totalW;
-  ctx.font = '700 14px Inter, system-ui, -apple-system, sans-serif';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  for (const p of pills) {
-    ctx.beginPath();
-    ctx.roundRect(px, pillY, p.pw, pillH, pillH / 2);
-    if (p.active) {
-      ctx.fillStyle = '#0a0d14';
-      ctx.fill();
-      ctx.fillStyle = '#ffffff';
-    } else {
-      ctx.fillStyle = '#f8fafc';
-      ctx.fill();
-      ctx.strokeStyle = '#64748b';
-      ctx.lineWidth = 2;
-      ctx.stroke();
-      ctx.fillStyle = '#0f172a';
-    }
-    ctx.fillText(p.text, px + p.pw / 2, pillY + pillH / 2 + 0.5);
-    px += p.pw + 10;
-  }
-
-  // Subtle bottom divider line
-  ctx.fillStyle = '#e2e8f0';
-  ctx.fillRect(0, h - 3, w, 3);
-
-  const tex = new THREE.CanvasTexture(c);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 4;
-  cachedBhaiCardTex = tex;
-  return tex;
-}
 
 function makeBhaiNameplateTexture() {
   if (cachedBhaiLabelTex) return cachedBhaiLabelTex;
@@ -615,13 +505,13 @@ function makeBhaiNameplateTexture() {
   const ctx = c.getContext('2d');
   ctx.beginPath();
   ctx.roundRect(12, 10, 232, 52, 26);
-  ctx.fillStyle = 'rgba(9, 13, 20, 0.90)';
+  ctx.fillStyle = 'rgba(28, 12, 6, 0.92)';
   ctx.fill();
-  ctx.strokeStyle = '#10b981';
+  ctx.strokeStyle = '#d4af37';
   ctx.lineWidth = 4;
   ctx.stroke();
   ctx.font = '700 32px "Chakra Petch", system-ui, sans-serif';
-  ctx.fillStyle = '#f8fafc';
+  ctx.fillStyle = '#fde68a';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillText('BHAI', 128, 37);
@@ -631,52 +521,168 @@ function makeBhaiNameplateTexture() {
   return tex;
 }
 
-function createBhaiGear() {
-  // Tactical BHAI chest & back jersey print attached cleanly to the REAL 3D human's torso
-  const gear = new THREE.Group();
-  gear.name = 'BHAI_VEST_PRINT';
-  const cardTex = makeBhaiCardTexture();
+function attachToRigBone(child, entry, offsetModel = [0, 0, 0]) {
+  if (!entry?.bone) return;
+  const wScale = new THREE.Vector3();
+  entry.bone.getWorldScale(wScale);
+  const invScale = wScale.x > 0.0001 ? (1 / wScale.x) : 1;
+  if (child.parent !== entry.bone) {
+    child.parent?.remove(child);
+    entry.bone.add(child);
+  }
+  child.scale.setScalar(invScale);
+  child.quaternion.copy(entry.restModelQInv);
+  const localOffset = new THREE.Vector3(offsetModel[0], offsetModel[1], offsetModel[2])
+    .applyQuaternion(entry.restModelQInv)
+    .multiplyScalar(invScale);
+  child.position.copy(localOffset);
+}
 
-  const frameMat = new THREE.MeshStandardMaterial({ color: 0x0b1018, roughness: 0.42, metalness: 0.55 });
-  const trimMat = new THREE.MeshStandardMaterial({
-    color: 0x10b981,
-    emissive: 0x059669,
-    emissiveIntensity: 0.65,
-    roughness: 0.3,
-    metalness: 0.3,
+function createBhaiHeadLook() {
+  // Sculpted Pushpa/BHAI look: thick swept-back wavy dark hair, full rugged beard & mustache,
+  // and iconic retro round red-tinted sunglasses with thin gold rims.
+  const g = new THREE.Group();
+  g.name = 'BHAI_HEAD_LOOK';
+
+  const hairMat = new THREE.MeshStandardMaterial({ color: 0x1c120d, roughness: 0.78, metalness: 0.06 });
+  const beardMat = new THREE.MeshStandardMaterial({ color: 0x140d0a, roughness: 0.88, metalness: 0.04 });
+  const goldMat = new THREE.MeshStandardMaterial({ color: 0xd4af37, roughness: 0.24, metalness: 0.92 });
+  const lensMat = new THREE.MeshStandardMaterial({
+    color: 0x7c1712,
+    emissive: 0x2b0503,
+    roughness: 0.08,
+    metalness: 0.35,
+    transparent: true,
+    opacity: 0.86,
   });
-  const printMat = new THREE.MeshBasicMaterial({ map: cardTex });
 
-  // Slim back graphic panel (+Z, clearly visible behind player in Battle Royale!)
-  const backW = 0.34;
-  const backH = 0.11;
-  const backPlate = new THREE.Mesh(new THREE.BoxGeometry(backW + 0.02, backH + 0.02, 0.016), frameMat);
-  backPlate.position.set(0, 0.02, 0.138);
-  const backTrim = new THREE.Mesh(new THREE.BoxGeometry(backW + 0.032, backH + 0.032, 0.008), trimMat);
-  backTrim.position.set(0, 0.02, 0.134);
-  const backFace = new THREE.Mesh(new THREE.PlaneGeometry(backW, backH), printMat);
-  backFace.position.set(0, 0.02, 0.148);
+  // Voluminous swept-back wavy crown hair (covers hat area cleanly)
+  const hairCrown = new THREE.Mesh(new THREE.SphereGeometry(0.142, 16, 12), hairMat);
+  hairCrown.scale.set(1.06, 0.78, 1.18);
+  hairCrown.position.set(0, 0.175, 0.015);
+  hairCrown.castShadow = true;
 
-  // Compact front chest emblem (-Z, visible in lobby & 360° spin!)
-  const frontW = 0.28;
-  const frontH = 0.088;
-  const frontPlate = new THREE.Mesh(new THREE.BoxGeometry(frontW + 0.018, frontH + 0.018, 0.016), frameMat);
-  frontPlate.position.set(0, 0.01, -0.142);
-  const frontTrim = new THREE.Mesh(new THREE.BoxGeometry(frontW + 0.028, frontH + 0.028, 0.008), trimMat);
-  frontTrim.position.set(0, 0.01, -0.138);
-  const frontFace = new THREE.Mesh(new THREE.PlaneGeometry(frontW, frontH), printMat);
-  frontFace.position.set(0, 0.01, -0.152);
-  frontFace.rotation.y = Math.PI;
+  const pompadour = new THREE.Mesh(new THREE.SphereGeometry(0.118, 14, 10), hairMat);
+  pompadour.scale.set(1.12, 0.66, 0.92);
+  pompadour.position.set(0, 0.215, -0.055);
+  pompadour.rotation.x = -0.28;
 
-  // Emerald tactical shoulder trim bars
-  const shGeo = new THREE.BoxGeometry(0.11, 0.024, 0.12);
-  const lSh = new THREE.Mesh(shGeo, trimMat);
-  lSh.position.set(-0.20, 0.16, 0);
-  const rSh = new THREE.Mesh(shGeo, trimMat);
-  rSh.position.set(0.20, 0.16, 0);
+  const waveGeo = new THREE.SphereGeometry(0.068, 10, 8);
+  const waveL = new THREE.Mesh(waveGeo, hairMat);
+  waveL.scale.set(0.85, 1.35, 1.18);
+  waveL.position.set(-0.118, 0.115, 0.015);
+  const waveR = new THREE.Mesh(waveGeo, hairMat);
+  waveR.scale.set(0.85, 1.35, 1.18);
+  waveR.position.set(0.118, 0.115, 0.015);
 
-  gear.add(backPlate, backTrim, backFace, frontPlate, frontTrim, frontFace, lSh, rSh);
-  return gear;
+  const backHair = new THREE.Mesh(new THREE.SphereGeometry(0.12, 12, 10), hairMat);
+  backHair.scale.set(1.02, 1.05, 0.85);
+  backHair.position.set(0, 0.095, 0.082);
+
+  // Full thick dark beard & chin volume + sculpted mustache
+  const chinBeard = new THREE.Mesh(new THREE.SphereGeometry(0.096, 14, 10), beardMat);
+  chinBeard.scale.set(1.02, 0.72, 0.82);
+  chinBeard.position.set(0, -0.018, -0.062);
+
+  const jawGeo = new THREE.SphereGeometry(0.062, 10, 8);
+  const jawL = new THREE.Mesh(jawGeo, beardMat);
+  jawL.scale.set(0.75, 1.18, 1.1);
+  jawL.position.set(-0.072, 0.025, -0.032);
+  const jawR = new THREE.Mesh(jawGeo, beardMat);
+  jawR.scale.set(0.75, 1.18, 1.1);
+  jawR.position.set(0.072, 0.025, -0.032);
+
+  const mustache = new THREE.Mesh(new THREE.BoxGeometry(0.088, 0.022, 0.032), beardMat);
+  mustache.position.set(0, 0.042, -0.105);
+
+  // Iconic round red/amber-tinted sunglasses with gold frames
+  const rimGeo = new THREE.TorusGeometry(0.032, 0.0045, 8, 20);
+  const lensGeo = new THREE.CircleGeometry(0.031, 20);
+
+  const shades = new THREE.Group();
+  shades.position.set(0, 0.094, -0.118);
+
+  const lRim = new THREE.Mesh(rimGeo, goldMat);
+  lRim.position.set(-0.04, 0, 0);
+  const lLens = new THREE.Mesh(lensGeo, lensMat);
+  lLens.position.set(-0.04, 0, -0.001);
+  lLens.rotation.y = Math.PI;
+  const lLensBack = new THREE.Mesh(lensGeo, lensMat);
+  lLensBack.position.set(-0.04, 0, 0.001);
+
+  const rRim = new THREE.Mesh(rimGeo, goldMat);
+  rRim.position.set(0.04, 0, 0);
+  const rLens = new THREE.Mesh(lensGeo, lensMat);
+  rLens.position.set(0.04, 0, -0.001);
+  rLens.rotation.y = Math.PI;
+  const rLensBack = new THREE.Mesh(lensGeo, lensMat);
+  rLensBack.position.set(0.04, 0, 0.001);
+
+  const bridge = new THREE.Mesh(new THREE.BoxGeometry(0.024, 0.006, 0.006), goldMat);
+  bridge.position.set(0, 0.008, 0);
+
+  const templeGeo = new THREE.BoxGeometry(0.005, 0.005, 0.125);
+  const lTemple = new THREE.Mesh(templeGeo, goldMat);
+  lTemple.position.set(-0.072, 0.008, 0.062);
+  const rTemple = new THREE.Mesh(templeGeo, goldMat);
+  rTemple.position.set(0.072, 0.008, 0.062);
+
+  shades.add(lRim, lLens, lLensBack, rRim, rLens, rLensBack, bridge, lTemple, rTemple);
+
+  g.add(hairCrown, pompadour, waveL, waveR, backHair, chinBeard, jawL, jawR, mustache, shades);
+  return g;
+}
+
+function createBhaiChain() {
+  // Bold gold chain & pendant hanging at the open brown safari shirt collar
+  const g = new THREE.Group();
+  g.name = 'BHAI_CHAIN';
+  const goldMat = new THREE.MeshStandardMaterial({ color: 0xe5b93c, roughness: 0.2, metalness: 0.94 });
+
+  const chainLoop = new THREE.Mesh(new THREE.TorusGeometry(0.092, 0.009, 8, 20, Math.PI * 1.15), goldMat);
+  chainLoop.position.set(0, 0.145, -0.088);
+  chainLoop.rotation.set(0.55, 0, Math.PI * 0.925);
+
+  const dropGeo = new THREE.CylinderGeometry(0.005, 0.005, 0.11, 8);
+  const dL = new THREE.Mesh(dropGeo, goldMat);
+  dL.position.set(-0.025, 0.055, -0.142);
+  dL.rotation.z = 0.22;
+  const dR = new THREE.Mesh(dropGeo, goldMat);
+  dR.position.set(0.025, 0.055, -0.142);
+  dR.rotation.z = -0.22;
+
+  const pendant = new THREE.Mesh(new THREE.OctahedronGeometry(0.026, 0), goldMat);
+  pendant.scale.set(0.95, 1.15, 0.45);
+  pendant.position.set(0, -0.002, -0.148);
+
+  g.add(chainLoop, dL, dR, pendant);
+  return g;
+}
+
+function createBhaiBracelets(side = 'left') {
+  // Gold kada + chunky stacked wrist bracelets matching the photo
+  const g = new THREE.Group();
+  const goldMat = new THREE.MeshStandardMaterial({ color: 0xd4af37, roughness: 0.22, metalness: 0.92 });
+  const darkBandMat = new THREE.MeshStandardMaterial({ color: 0x2a140c, roughness: 0.52, metalness: 0.35 });
+
+  const r1 = new THREE.Mesh(new THREE.TorusGeometry(0.036, 0.006, 8, 16), goldMat);
+  r1.rotation.y = Math.PI / 2;
+  r1.position.x = side === 'left' ? 0.032 : -0.032;
+  g.add(r1);
+
+  if (side === 'left') {
+    const r2 = new THREE.Mesh(new THREE.TorusGeometry(0.038, 0.008, 8, 16), darkBandMat);
+    r2.rotation.y = Math.PI / 2;
+    r2.position.x = 0.048;
+    const r3 = new THREE.Mesh(new THREE.TorusGeometry(0.039, 0.006, 8, 16), goldMat);
+    r3.rotation.y = Math.PI / 2;
+    r3.position.x = 0.064;
+    const kada = new THREE.Mesh(new THREE.TorusGeometry(0.044, 0.007, 8, 16), goldMat);
+    kada.rotation.y = Math.PI / 2;
+    kada.position.x = 0.145;
+    g.add(r2, r3, kada);
+  }
+  return g;
 }
 
 function createBhaiNameplate() {
@@ -689,59 +695,111 @@ function createBhaiNameplate() {
   return sprite;
 }
 
+function isHiddenOnBhaiMesh(name = '') {
+  return /headwear|hat|fedora|cap|glasses|bowtie|bow_tie|rose|flower|lapel|tie\b/i.test(name);
+}
+
 function applyBhaiMode(root, active) {
   const u = root.userData;
   u.isBhai = Boolean(active);
 
-  // Always show the REAL 3D human (or emergency procedural fallback only if GLB failed)
   if (u.realHolder) {
     u.realHolder.visible = true;
     if (u.proceduralBody) u.proceduralBody.visible = false;
   }
 
   if (active) {
-    // Crisp dark/emerald jacket tint on real human outfit (skin/face/eyes/hair untouched!)
+    // Style the real 3D human's clothing to match the photo:
+    // mahogany-brown satin safari shirt, dark chocolate pants, glossy black loafers
     if (u.realMats) {
-      const jacketTint = new THREE.Color('#cbd5e1');
+      const shirtColor = new THREE.Color('#5a2614');
+      const pantsColor = new THREE.Color('#3a180d');
+      const shoeColor = new THREE.Color('#111113');
+      const warmSkinTint = new THREE.Color('#edd0ba');
       for (const item of u.realMats) {
-        if (item.isSkinOrFace) continue;
-        item.mat.color.copy(jacketTint);
-        item.origColor.copy(jacketTint);
+        const tag = `${item.meshName} ${item.matName}`;
+        if (item.mesh && isHiddenOnBhaiMesh(tag)) {
+          item.mesh.visible = false;
+          continue;
+        }
+        if (/eye|teeth|lash|cornea|tongue/i.test(tag)) {
+          continue;
+        }
+        if (item.isSkinOrFace) {
+          if (/hair|beard|brow/i.test(tag)) {
+            item.mat.color.setHex(0x1b120d);
+            item.origColor.setHex(0x1b120d);
+          } else {
+            item.mat.color.copy(warmSkinTint);
+            item.origColor.copy(warmSkinTint);
+          }
+          continue;
+        }
+        if (/shoe|boot|footwear|foot/i.test(tag)) {
+          item.mat.color.copy(shoeColor);
+          item.origColor.copy(shoeColor);
+          item.mat.metalness = 0.35;
+          item.mat.roughness = 0.28;
+        } else if (/bottom|pant|trouser|leg|jean/i.test(tag)) {
+          item.mat.color.copy(pantsColor);
+          item.origColor.copy(pantsColor);
+          item.mat.metalness = 0.14;
+          item.mat.roughness = 0.44;
+        } else {
+          // Safari shirt / jacket / vest -> glossy mahogany brown
+          item.mat.color.copy(shirtColor);
+          item.origColor.copy(shirtColor);
+          item.mat.metalness = 0.18;
+          item.mat.roughness = 0.42;
+        }
       }
     }
 
-    // Attach BHAI jersey print to Spine2 bone (or bodyPivot fallback if GLB not loaded yet)
-    if (!u.bhaiGear) u.bhaiGear = createBhaiGear();
+    // Attach hair + full beard + red round sunglasses to head bone
+    if (u.boneRig?.head?.bone) {
+      if (!u.bhaiHeadLook) u.bhaiHeadLook = createBhaiHeadLook();
+      attachToRigBone(u.bhaiHeadLook, u.boneRig.head, [0, 0, 0]);
+      u.bhaiHeadLook.visible = true;
+    }
+
+    // Attach gold chain & medallion to chest (spine2)
     if (u.boneRig?.spine2?.bone) {
-      const sp = u.boneRig.spine2;
-      const wScale = new THREE.Vector3();
-      sp.bone.getWorldScale(wScale);
-      const invScale = wScale.x > 0.0001 ? (1 / wScale.x) : 1;
-      if (u.bhaiGear.parent !== sp.bone) {
-        u.bhaiGear.parent?.remove(u.bhaiGear);
-        sp.bone.add(u.bhaiGear);
-      }
-      u.bhaiGear.scale.setScalar(invScale);
-      u.bhaiGear.quaternion.copy(sp.restModelQInv);
-      u.bhaiGear.position.set(0, 0, 0);
-    } else if (u.bhaiGear.parent !== u.bodyPivot) {
-      u.bhaiGear.parent?.remove(u.bhaiGear);
-      u.bodyPivot.add(u.bhaiGear);
-      u.bhaiGear.scale.setScalar(1);
-      u.bhaiGear.quaternion.identity();
-      u.bhaiGear.position.set(0, 1.24, 0);
+      if (!u.bhaiChain) u.bhaiChain = createBhaiChain();
+      attachToRigBone(u.bhaiChain, u.boneRig.spine2, [0, 0, 0]);
+      u.bhaiChain.visible = true;
     }
-    u.bhaiGear.visible = true;
 
-    // Floating BHAI badge cleanly above the human's head
+    // Attach gold kada & stacked bracelets to left/right wrists
+    if (u.boneRig?.lefthand?.bone) {
+      if (!u.bhaiWristL) u.bhaiWristL = createBhaiBracelets('left');
+      attachToRigBone(u.bhaiWristL, u.boneRig.lefthand, [0, 0, 0]);
+      u.bhaiWristL.visible = true;
+    }
+    if (u.boneRig?.righthand?.bone) {
+      if (!u.bhaiWristR) u.bhaiWristR = createBhaiBracelets('right');
+      attachToRigBone(u.bhaiWristR, u.boneRig.righthand, [0, 0, 0]);
+      u.bhaiWristR.visible = true;
+    }
+
+    // Floating BHAI nameplate badge cleanly above the head
     if (!u.bhaiLabel) {
       u.bhaiLabel = createBhaiNameplate();
       u.bodyPivot.add(u.bhaiLabel);
     }
     u.bhaiLabel.visible = true;
   } else {
-    if (u.bhaiGear) u.bhaiGear.visible = false;
+    if (u.bhaiHeadLook) u.bhaiHeadLook.visible = false;
+    if (u.bhaiChain) u.bhaiChain.visible = false;
+    if (u.bhaiWristL) u.bhaiWristL.visible = false;
+    if (u.bhaiWristR) u.bhaiWristR.visible = false;
     if (u.bhaiLabel) u.bhaiLabel.visible = false;
+    if (u.realMats) {
+      for (const item of u.realMats) {
+        if (item.mesh && item.origVisible !== undefined) item.mesh.visible = item.origVisible;
+        if (item.origMetalness !== undefined) item.mat.metalness = item.origMetalness;
+        if (item.origRoughness !== undefined) item.mat.roughness = item.origRoughness;
+      }
+    }
   }
 }
 
@@ -883,7 +941,7 @@ export function createCharacterMesh(skinId = 'urban', showHpBar = false) {
     currentWeaponId: 'ar', flashTimer: 0,
     origPrimary: new THREE.Color(skin.primary),
     animPhase: Math.random() * Math.PI * 2,
-    isRealSoldier: false, isTrueHuman: false, isBhai: false, bhaiGear: null, bhaiLabel: null, weaponAttachedToBone: false, realMats: [], mixer: null, actions: null, activeAnim: 'idle',
+    isRealSoldier: false, isTrueHuman: false, isBhai: false, bhaiHeadLook: null, bhaiChain: null, bhaiWristL: null, bhaiWristR: null, bhaiLabel: null, weaponAttachedToBone: false, realMats: [], mixer: null, actions: null, activeAnim: 'idle',
   };
 
   // Attach real human GLB immediately if ready, or queue for hot-swap!
