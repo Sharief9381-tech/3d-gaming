@@ -56,18 +56,19 @@ const RIG_BONE_KEYS = [
   'rightupleg', 'rightleg', 'rightfoot', 'righttoebase',
 ];
 
-function collectBoneRig(model) {
-  model.updateMatrixWorld(true);
-  const invModelWorldQ = model.getWorldQuaternion(new THREE.Quaternion()).invert();
+function collectBoneRig(charRoot) {
+  charRoot.updateMatrixWorld(true);
+  const invCharWorldQ = charRoot.getWorldQuaternion(new THREE.Quaternion()).invert();
   const boneWorldQ = new THREE.Quaternion();
   const rig = {};
 
-  model.traverse((obj) => {
+  charRoot.traverse((obj) => {
     if (!obj.isBone) return;
     const key = (obj.name || '').replace(/^mixamorig:?/i, '').toLowerCase();
     if (!RIG_BONE_KEYS.includes(key) || rig[key]) return;
     obj.getWorldQuaternion(boneWorldQ);
-    const restModelQ = invModelWorldQ.clone().multiply(boneWorldQ);
+    // Express rest bone frame inside charRoot (-Z forward, +X right, +Y up) regardless of model.rotation.y!
+    const restModelQ = invCharWorldQ.clone().multiply(boneWorldQ);
     rig[key] = {
       bone: obj,
       restLocalQ: obj.quaternion.clone(),
@@ -239,9 +240,9 @@ function attachRealSoldierModel(root, skinId) {
   const isHuman = humanProto.kind === 'human';
 
   const model = cloneSkinned(humanProto.scene);
-  // Both readyplayer.me.glb and Soldier.glb face local -Z (lobby flips root.rotation.y = PI to face the camera!)
+  // Ready Player Me natively faces +Z -> flip Math.PI so character faces gameplay forward -Z; Soldier.glb already faces -Z
   model.scale.setScalar(isHuman ? 1.02 : 1.06);
-  model.rotation.y = 0;
+  model.rotation.y = isHuman ? Math.PI : 0;
 
   // Keep authentic face, eyes, hair, skin & teeth completely untouched!
   const applyTint = skinId !== 'urban';
@@ -276,10 +277,11 @@ function attachRealSoldierModel(root, skinId) {
 
   if (u.proceduralBody) u.proceduralBody.visible = false;
   if (u.shadowDisc) u.shadowDisc.visible = true;
+  u.bodyPivot.position.set(0, 0, 0);
+  u.bodyPivot.rotation.set(0, 0, 0);
 
   const realHolder = new THREE.Group();
   realHolder.add(model);
-  u.bodyPivot.add(realHolder);
 
   let mixer = null;
   let actions = null;
@@ -299,12 +301,13 @@ function attachRealSoldierModel(root, skinId) {
     if (actions.idle) actions.idle.play();
   }
 
-  // Collect Mixamo/RPM bone rig & rest orientations BEFORE any procedural animation
-  const boneRig = collectBoneRig(model);
+  // Collect bone rig BEFORE attaching realHolder to bodyPivot so charRoot matrixWorld is exact identity (-Z forward)
+  const boneRig = collectBoneRig(realHolder);
 
   // Grip weapon inside the actual RightHand bone so it NEVER floats in mid-air!
-  attachWeaponToHand(u, model, boneRig, isHuman);
+  attachWeaponToHand(u, realHolder, boneRig, isHuman);
   u.weaponMount.visible = true;
+  u.bodyPivot.add(realHolder);
 
   u.isRealSoldier = true;
   u.isTrueHuman = isHuman;
@@ -702,17 +705,17 @@ function animateRealHumanRig(u, dt, { speed = 0, sprint = false, aim = false, fi
   const smooth = Math.min(1, dt * 18);
 
   // Pelvis vertical offset: double-step bounce while running + hip drop in crouch so feet keep ground contact
-  const strideBob = onGroundMove > 0.05 ? Math.abs(c) * THREE.MathUtils.lerp(0.036, 0.062, st.sprint) * onGroundMove : breath * 0.008;
+  const strideBob = onGroundMove > 0.05 ? Math.abs(c) * THREE.MathUtils.lerp(0.044, 0.068, st.sprint) * onGroundMove : breath * 0.008;
   const targetPivotY = strideBob - st.crouch * 0.28 + st.air * 0.08;
   u.bodyPivot.position.y = THREE.MathUtils.lerp(u.bodyPivot.position.y, targetPivotY, blend);
 
   // 1. HIPS & SPINE & HEAD
-  const hipYaw = -s * onGroundMove * THREE.MathUtils.lerp(0.06, 0.11, st.sprint);
-  const hipRoll = c * onGroundMove * st.sprint * 0.035;
-  poseRigBone(rig.hips, st.crouch * 0.08 - st.sprint * onGroundMove * 0.05, hipYaw, hipRoll, smooth);
+  const hipYaw = -s * onGroundMove * THREE.MathUtils.lerp(0.07, 0.12, st.sprint);
+  const hipRoll = c * onGroundMove * st.sprint * 0.038;
+  poseRigBone(rig.hips, 0, hipYaw, hipRoll, smooth);
 
-  const forwardLean = -(st.sprint * onGroundMove * 0.18 + onGroundMove * 0.05 + st.crouch * 0.14 * (1 - st.aim * 0.85));
-  const upperTwist = s * onGroundMove * THREE.MathUtils.lerp(0.04, 0.09, st.sprint) * (1 - st.aim * 0.75);
+  const forwardLean = -(st.sprint * onGroundMove * 0.20 + onGroundMove * 0.08 + st.crouch * 0.14 * (1 - st.aim * 0.85));
+  const upperTwist = s * onGroundMove * THREE.MathUtils.lerp(0.05, 0.10, st.sprint) * (1 - st.aim * 0.75);
   const pitchShare = st.aim * THREE.MathUtils.clamp(aimPitch, -0.7, 0.65);
 
   poseRigBone(rig.spine, forwardLean * 0.45 + pitchShare * 0.12, upperTwist * 0.4, 0, smooth);
@@ -721,17 +724,17 @@ function animateRealHumanRig(u, dt, { speed = 0, sprint = false, aim = false, fi
   poseRigBone(rig.neck, -forwardLean * 0.45 + pitchShare * 0.18, 0, 0, smooth);
   poseRigBone(rig.head, -forwardLean * 0.45 + pitchShare * 0.25 + (1 - moveBlend) * Math.sin(ph * 0.5) * 0.025, (1 - moveBlend) * (1 - st.aim) * Math.sin(ph * 0.35) * 0.06, 0, smooth);
 
-  // 2. LEGS (Thighs +X forward, Knees ALWAYS <= 0 backward bend, Feet level)
-  const swingAmp = onGroundMove * THREE.MathUtils.lerp(0.48, 0.84, st.sprint) * (1 - 0.34 * st.crouch);
+  // 2. LEGS (Thighs +X forward, Knees ALWAYS <= 0 backward bend, Feet angled cleanly with stride)
+  const swingAmp = onGroundMove * THREE.MathUtils.lerp(0.58, 0.88, st.sprint) * (1 - 0.34 * st.crouch);
   const thighBase = st.crouch * 0.64 + st.air * 0.32 - st.drop * 0.06;
 
   let lThighX = thighBase + s * swingAmp + (1 - onGroundMove) * 0.04;
   let rThighX = thighBase - s * swingAmp - (1 - onGroundMove) * 0.04;
 
   // Knee bends peak during each leg's forward swing (when derivative cos > 0 for Left, -cos > 0 for Right)
-  const lSwingKnee = Math.max(0, c * 0.85 + s * 0.30);
-  const rSwingKnee = Math.max(0, -c * 0.85 - s * 0.30);
-  const kneeAmp = THREE.MathUtils.lerp(0.64, 1.08, st.sprint) * onGroundMove;
+  const lSwingKnee = Math.max(0, c * 0.88 + s * 0.28);
+  const rSwingKnee = Math.max(0, -c * 0.88 - s * 0.28);
+  const kneeAmp = THREE.MathUtils.lerp(0.76, 1.15, st.sprint) * onGroundMove;
   let lKneeX = -(0.06 + st.crouch * 1.18 + st.air * 0.72 + lSwingKnee * kneeAmp);
   let rKneeX = -(0.06 + st.crouch * 1.18 + st.air * 0.46 + rSwingKnee * kneeAmp);
 
@@ -751,16 +754,16 @@ function animateRealHumanRig(u, dt, { speed = 0, sprint = false, aim = false, fi
   poseRigBone(rig.leftleg, lKneeX, 0, 0, smooth);
   poseRigBone(rig.rightleg, rKneeX, 0, 0, smooth);
 
-  const lFootX = THREE.MathUtils.clamp(st.crouch * 0.54 + onGroundMove * (s * 0.22 - Math.max(0, -s) * 0.26) - st.air * 0.24 - st.drop * 0.25, -0.55, 0.65);
-  const rFootX = THREE.MathUtils.clamp(st.crouch * 0.54 + onGroundMove * (-s * 0.22 - Math.max(0, s) * 0.26) - st.air * 0.18 - st.drop * 0.22, -0.55, 0.65);
+  const lFootX = THREE.MathUtils.clamp(st.crouch * 0.56 + onGroundMove * (c * 0.28 - Math.abs(s) * 0.20) - st.air * 0.22 - st.drop * 0.22, -0.55, 0.65);
+  const rFootX = THREE.MathUtils.clamp(st.crouch * 0.56 + onGroundMove * (-c * 0.28 - Math.abs(s) * 0.20) - st.air * 0.18 - st.drop * 0.22, -0.55, 0.65);
   poseRigBone(rig.leftfoot, lFootX, 0, 0, smooth);
   poseRigBone(rig.rightfoot, rFootX, 0, 0, smooth);
 
   // 3. RIGHT ARM & WEAPON GRIP (Ready -> Sprint -> Aim/Shoot -> Reload -> Parachute)
-  const armBob = s * onGroundMove * 0.06;
+  const armBob = s * onGroundMove * 0.14;
   const rShReady = [0.02, 0.06, 0];
   const rArmReady = [0.24 + onGroundMove * 0.12 + armBob, 0.30, -0.22];
-  const rForeReady = [0.80, 0.26, 0];
+  const rForeReady = [0.80 + Math.abs(s) * onGroundMove * 0.08, 0.26, 0];
 
   const sprintSwingR = isPistol ? s * 0.64 : s * 0.22;
   const rArmSprint = [0.20 + sprintSwingR, isPistol ? 0.08 : 0.46, -0.24];
