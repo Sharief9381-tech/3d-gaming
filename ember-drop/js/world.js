@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { WORLD_SIZE, HALF_WORLD, POIS } from './config.js';
-import { createTextures, createSignTexture } from './textures.js?v=6';
+import { createTextures, createSignTexture } from './textures.js?v=10';
 import { latLonToWorld, loadRealMapTiles, fetchBengaluruOSMData } from './geo.js';
 
 // Real Central Bengaluru sits on a flat Deccan plateau (~920m ASL) so y = 0 keeps satellite tiles & real OSM buildings perfectly flush!
@@ -70,6 +70,8 @@ export class World {
     this.metroTrain = null;
     this.flagMesh = null;
     this.zoneTex = null;
+    this.detailGround = null;
+    this.landmarkPins = [];
     this.nextGlooId = 1;
     this.mapLayer = 'satellite';
     this.osmLoaded = false;
@@ -161,6 +163,43 @@ export class World {
     base.position.y = -0.06;
     base.receiveShadow = true;
     this.scene.add(base);
+
+    // Altitude-adaptive crisp urban ground overlay:
+    // Fades down in the air so real Esri satellite imagery shines; fades UP at eye level so zero blurry smeared pixels!
+    const detailMat = new THREE.MeshStandardMaterial({
+      map: this.tex.urbanGround,
+      roughness: 0.95,
+      metalness: 0.0,
+      transparent: true,
+      opacity: 0.88,
+      depthWrite: false,
+    });
+    const detail = new THREE.Mesh(new THREE.PlaneGeometry(WORLD_SIZE + 40, WORLD_SIZE + 40), detailMat);
+    detail.rotation.x = -Math.PI / 2;
+    detail.position.y = 0.026;
+    detail.receiveShadow = true;
+    this.detailGround = detail;
+    this.scene.add(detail);
+  }
+
+  // Scale BoxGeometry UVs to physical meters so wide buildings NEVER stretch windows!
+  scaleBoxUVs(geo, w, h, d, tileSize = 11.5) {
+    const pos = geo.attributes.position;
+    const norm = geo.attributes.normal;
+    const uv = geo.attributes.uv;
+    for (let i = 0; i < uv.count; i++) {
+      const nx = Math.abs(norm.getX(i));
+      const ny = Math.abs(norm.getY(i));
+      if (ny > 0.5) {
+        uv.setXY(i, (pos.getX(i) + w * 0.5) / tileSize, (pos.getZ(i) + d * 0.5) / tileSize);
+      } else if (nx > 0.5) {
+        uv.setXY(i, (pos.getZ(i) + d * 0.5) / tileSize, (pos.getY(i) + h * 0.5) / tileSize);
+      } else {
+        uv.setXY(i, (pos.getX(i) + w * 0.5) / tileSize, (pos.getY(i) + h * 0.5) / tileSize);
+      }
+    }
+    uv.needsUpdate = true;
+    return geo;
   }
 
   addSolidBox(x, y, z, w, h, d, materialOrColor, opts = {}) {
@@ -171,7 +210,9 @@ export class World {
           roughness: opts.roughness ?? 0.78,
           metalness: opts.metalness ?? 0.08,
         });
-    const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+    const geo = new THREE.BoxGeometry(w, h, d);
+    if (opts.scaleUV) this.scaleBoxUVs(geo, w, h, d, opts.tileSize || 11.5);
+    const mesh = new THREE.Mesh(geo, mat);
     mesh.position.set(x, y + h / 2, z);
     mesh.castShadow = opts.castShadow !== false;
     mesh.receiveShadow = true;
@@ -203,14 +244,21 @@ export class World {
   }
 
   // Exact GPS-placed hero Bengaluru landmarks matching the satellite imagery beneath them!
-    // Lush crisp textured ground over Cubbon Park & Vidhana Soudha gardens
+  // Lush crisp feathered ground over Cubbon Park & Vidhana Soudha gardens
   buildCubbonParkGround() {
-    const lawnMat = new THREE.MeshStandardMaterial({ map: this.tex.grass, roughness: 0.96, metalness: 0.0 });
-    const plazaMat = new THREE.MeshStandardMaterial({ map: this.tex.concrete, roughness: 0.88, metalness: 0.02 });
+    const lawnMat = new THREE.MeshStandardMaterial({
+      map: this.tex.grass,
+      alphaMap: this.tex.parkMask,
+      transparent: true,
+      depthWrite: false,
+      roughness: 0.96,
+      metalness: 0.0,
+    });
+    const plazaMat = new THREE.MeshStandardMaterial({ map: this.tex.concrete, roughness: 0.9, metalness: 0.02 });
     const cp = this.poiById('cubbon');
-    const lawn = new THREE.Mesh(new THREE.CircleGeometry(96, 36), lawnMat);
+    const lawn = new THREE.Mesh(new THREE.PlaneGeometry(225, 225), lawnMat);
     lawn.rotation.x = -Math.PI / 2;
-    lawn.position.set(cp.x - 10, 0.035, cp.z + 8);
+    lawn.position.set(cp.x - 10, 0.036, cp.z + 8);
     lawn.receiveShadow = true;
     this.scene.add(lawn);
 
@@ -359,6 +407,15 @@ export class World {
       new THREE.MeshStandardMaterial({ color: 0x7c5345, roughness: 0.9 }),
     ];
     const matTank = new THREE.MeshStandardMaterial({ color: 0x374151, roughness: 0.65, metalness: 0.2 });
+    const matPlinth = new THREE.MeshStandardMaterial({ map: this.tex.concrete, roughness: 0.92, metalness: 0.02 });
+    const matSkirt = new THREE.MeshStandardMaterial({ color: 0x33373d, roughness: 0.88, metalness: 0.08 });
+    const matLedge = new THREE.MeshStandardMaterial({ color: 0xaeb0b2, roughness: 0.84, metalness: 0.04 });
+    const matAwnings = [
+      new THREE.MeshStandardMaterial({ color: 0x7c2d26, roughness: 0.78 }),
+      new THREE.MeshStandardMaterial({ color: 0x1e3a5f, roughness: 0.78 }),
+      new THREE.MeshStandardMaterial({ color: 0x1f4d36, roughness: 0.78 }),
+      new THREE.MeshStandardMaterial({ color: 0x4b5563, roughness: 0.78 }),
+    ];
 
     const facadeMats = [matModern, matCream, matTerra, matMustard, matGlass];
     const shopSigns = [
@@ -397,23 +454,41 @@ export class World {
 
     const placeBuilding = (x, z, w, h, d, isCommercial = false) => {
       const mat = (h > 21) ? matGlass : facadeMats[Math.floor(rand() * facadeMats.length)];
-      this.addSolidBox(x, 0, z, w, h, d, mat);
+      // Grounded concrete sidewalk plinth connecting building cleanly to the earth!
+      this.addSolidBox(x, 0, z, w + 3.0, 0.18, d + 3.0, matPlinth, { noCollide: true, castShadow: false });
+      // Dark granite base foundation skirting
+      this.addSolidBox(x, 0.16, z, w + 0.18, 1.15, d + 0.18, matSkirt, { noCollide: true, castShadow: false });
+      // Main building body with meter-scaled UVs (no stretched windows!)
+      this.addSolidBox(x, 0, z, w, h, d, mat, { scaleUV: true, tileSize: mat === matGlass ? 10 : 12 });
+      // Real 3D horizontal floor slab ledges / cornices for architectural depth!
+      for (let fy = 4.6; fy < h - 1.2; fy += 4.6) {
+        this.addSolidBox(x, fy, z, w + 0.36, 0.24, d + 0.36, matLedge, { noCollide: true, castShadow: false });
+      }
       // Rooftop parapet trim + realistic water tank / HVAC box
       const rMat = matRoofs[Math.floor(rand() * matRoofs.length)];
-      this.addSolidBox(x, h, z, w + 0.5, 0.55, d + 0.5, rMat, { noCollide: true, castShadow: false });
-      if (rand() > 0.35) {
+      this.addSolidBox(x, h, z, w + 0.55, 0.58, d + 0.55, rMat, { noCollide: true, castShadow: false });
+      if (rand() > 0.32) {
         const tw = 2.4 + rand() * 3.0;
         const td = 2.4 + rand() * 3.0;
-        this.addSolidBox(x + (rand() - 0.5) * w * 0.35, h + 0.55, z + (rand() - 0.5) * d * 0.35, tw, 1.8 + rand() * 1.6, td, matTank, { noCollide: true, castShadow: false });
+        this.addSolidBox(x + (rand() - 0.5) * w * 0.35, h + 0.58, z + (rand() - 0.5) * d * 0.35, tw, 1.8 + rand() * 1.6, td, matTank, { noCollide: true, castShadow: false });
       }
-      if (isCommercial && rand() > 0.32) {
-        const [t, st, bg, ac] = shopSigns[Math.floor(rand() * shopSigns.length)];
+      // Ground-floor projecting shop awning + sign board on commercial streets
+      if (isCommercial && rand() > 0.28) {
+        const awMat = matAwnings[Math.floor(rand() * matAwnings.length)];
         const side = Math.floor(rand() * 4);
-        const sy = 3.2 + rand() * 1.2;
-        if (side === 0) this.addSignBoard(x, sy, z + d * 0.5 + 0.14, Math.min(w * 0.78, 8.5), 1.6, 0, t, st, bg, ac);
-        else if (side === 1) this.addSignBoard(x, sy, z - d * 0.5 - 0.14, Math.min(w * 0.78, 8.5), 1.6, Math.PI, t, st, bg, ac);
-        else if (side === 2) this.addSignBoard(x + w * 0.5 + 0.14, sy, z, Math.min(d * 0.78, 8.5), 1.6, Math.PI / 2, t, st, bg, ac);
-        else this.addSignBoard(x - w * 0.5 - 0.14, sy, z, Math.min(d * 0.78, 8.5), 1.6, -Math.PI / 2, t, st, bg, ac);
+        if (side === 0) this.addSolidBox(x, 3.0, z + d * 0.5 + 0.8, w * 0.72, 0.22, 1.6, awMat, { noCollide: true, castShadow: true });
+        else if (side === 1) this.addSolidBox(x, 3.0, z - d * 0.5 - 0.8, w * 0.72, 0.22, 1.6, awMat, { noCollide: true, castShadow: true });
+        else if (side === 2) this.addSolidBox(x + w * 0.5 + 0.8, 3.0, z, 1.6, 0.22, d * 0.72, awMat, { noCollide: true, castShadow: true });
+        else this.addSolidBox(x - w * 0.5 - 0.8, 3.0, z, 1.6, 0.22, d * 0.72, awMat, { noCollide: true, castShadow: true });
+
+        if (rand() > 0.35) {
+          const [t, st, bg, ac] = shopSigns[Math.floor(rand() * shopSigns.length)];
+          const sy = 3.9 + rand() * 0.5;
+          if (side === 0) this.addSignBoard(x, sy, z + d * 0.5 + 0.22, Math.min(w * 0.72, 8.2), 1.45, 0, t, st, bg, ac);
+          else if (side === 1) this.addSignBoard(x, sy, z - d * 0.5 - 0.22, Math.min(w * 0.72, 8.2), 1.45, Math.PI, t, st, bg, ac);
+          else if (side === 2) this.addSignBoard(x + w * 0.5 + 0.22, sy, z, Math.min(d * 0.72, 8.2), 1.45, Math.PI / 2, t, st, bg, ac);
+          else this.addSignBoard(x - w * 0.5 - 0.22, sy, z, Math.min(d * 0.72, 8.2), 1.45, -Math.PI / 2, t, st, bg, ac);
+        }
       }
       this.cityBlocks.push({ x, z, w, d });
       this.buildingFootprints.push({ x, z, w, d });
@@ -577,11 +652,13 @@ export class World {
 
     const tex = new THREE.CanvasTexture(c);
     tex.colorSpace = THREE.SRGBColorSpace;
-    const mat = new THREE.SpriteMaterial({ map: tex, depthTest: false, transparent: true });
+    // Respect depthTest so distant landmark pins don't pierce right through close buildings!
+    const mat = new THREE.SpriteMaterial({ map: tex, depthTest: true, transparent: true, opacity: 0.92 });
     const sprite = new THREE.Sprite(mat);
     sprite.position.set(p.x, p.id === 'ubcity' ? 58 : p.id === 'vidhana' ? 38 : p.id === 'chinnaswamy' ? 44 : 26, p.z);
     sprite.scale.set(44, 12, 1);
     sprite.renderOrder = 20;
+    this.landmarkPins.push(sprite);
     this.scene.add(sprite);
   }
 
@@ -966,6 +1043,15 @@ export class World {
     topCard.position.y = 6.2;
     g.add(topCard);
 
+    // Grounded low shrubs/bushes around the trunk base so trees sit organically in soil!
+    if (!this.sharedShrubGeo) this.sharedShrubGeo = new THREE.PlaneGeometry(1.9, 1.3);
+    for (let s = 0; s < 2; s++) {
+      const sh = new THREE.Mesh(this.sharedShrubGeo, this.sharedLeafGreenMat);
+      sh.position.set(Math.cos(s * 2.1) * 0.6, 0.55, Math.sin(s * 2.1) * 0.6);
+      sh.rotation.y = s * 1.45;
+      g.add(sh);
+    }
+
     g.position.set(x, 0, z);
     const treeScale = 0.92 + ((Math.abs(Math.sin(x * 12.9898 + z * 78.233)) * 43758.5453) % 1) * 0.72;
     g.scale.setScalar(treeScale);
@@ -1301,7 +1387,21 @@ export class World {
     for (const gw of [...this.glooWalls]) this.removeGlooWall(gw);
   }
 
-  update(dt, time) {
+  update(dt, time, camY = 12) {
+    // Altitude-adaptive ground clarity: real satellite from air, razor-sharp urban paving at eye level!
+    if (this.detailGround) {
+      const targetOp = camY > 36 ? 0.14 : camY > 14 ? THREE.MathUtils.lerp(0.88, 0.14, (camY - 14) / 22) : 0.88;
+      this.detailGround.material.opacity = THREE.MathUtils.lerp(this.detailGround.material.opacity, targetOp, Math.min(1, dt * 6));
+    }
+    // Keep landmark pins crisp from the sky, subtle and unobtrusive while fighting on foot
+    if (this.landmarkPins && this.landmarkPins.length > 0) {
+      const targetPinOp = camY < 16 ? 0.45 : 0.94;
+      const targetScale = camY < 16 ? 30 : 44;
+      for (const sp of this.landmarkPins) {
+        sp.material.opacity = targetPinOp;
+        sp.scale.set(targetScale, targetScale * (12 / 44), 1);
+      }
+    }
     if (this.metroTrain) {
       const mg = this.poiById('mgmetro');
       this.metroTrain.position.x = mg.x - 40 + Math.sin(time * 0.22) * 52;

@@ -218,6 +218,22 @@ function makeParachuteTexture(primaryHex = '#d97706', secondaryHex = '#1e293b') 
   return tex;
 }
 
+function makeSoftShadowTexture() {
+  const c = document.createElement('canvas');
+  c.width = 128;
+  c.height = 128;
+  const ctx = c.getContext('2d');
+  const g = ctx.createRadialGradient(64, 64, 6, 64, 64, 60);
+  g.addColorStop(0.0, 'rgba(0, 0, 0, 0.48)');
+  g.addColorStop(0.45, 'rgba(0, 0, 0, 0.24)');
+  g.addColorStop(1.0, 'rgba(0, 0, 0, 0.0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 128, 128);
+  return new THREE.CanvasTexture(c);
+}
+
+const SOFT_SHADOW_TEX = makeSoftShadowTexture();
+
 export function createCharacterMesh(skinId = 'urban', showHpBar = false) {
   const skin = SKINS.find((s) => s.id === skinId) || SKINS[0];
   const root = new THREE.Group();
@@ -229,13 +245,13 @@ export function createCharacterMesh(skinId = 'urban', showHpBar = false) {
   const visorMat = new THREE.MeshStandardMaterial({ color: skin.visor, roughness: 0.08, metalness: 0.92 });
   const padMat = new THREE.MeshStandardMaterial({ color: 0x15181e, roughness: 0.55, metalness: 0.35 });
 
-  // Soft grounded contact shadow blob
+  // Soft feathered radial contact shadow (replaces harsh solid black oval!)
   const shadowDisc = new THREE.Mesh(
-    new THREE.CircleGeometry(0.58, 18),
-    new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.36, depthWrite: false })
+    new THREE.PlaneGeometry(1.55, 1.55),
+    new THREE.MeshBasicMaterial({ map: SOFT_SHADOW_TEX, transparent: true, depthWrite: false })
   );
   shadowDisc.rotation.x = -Math.PI / 2;
-  shadowDisc.position.y = 0.04;
+  shadowDisc.position.y = 0.055;
   root.add(shadowDisc);
 
   const bodyPivot = new THREE.Group();

@@ -48,35 +48,92 @@ export function createTextures() {
   addNoise(roadB.ctx, 256, 256, 0.45, true);
   const asphaltBump = finalizeTex(roadB.c, 1, 1, false);
 
-  // 2. Concrete Sidewalk / Plaza Paving
-  const conc = makeCanvas(256, 256);
-  conc.ctx.fillStyle = '#a8a296';
-  conc.ctx.fillRect(0, 0, 256, 256);
-  addNoise(conc.ctx, 256, 256, 0.14, true);
-  conc.ctx.strokeStyle = 'rgba(65,62,56,0.35)';
-  conc.ctx.lineWidth = 2;
-  for (let i = 0; i <= 256; i += 64) {
-    conc.ctx.beginPath(); conc.ctx.moveTo(i, 0); conc.ctx.lineTo(i, 256); conc.ctx.stroke();
-    conc.ctx.beginPath(); conc.ctx.moveTo(0, i); conc.ctx.lineTo(256, i); conc.ctx.stroke();
+  // 2. Concrete Sidewalk / Plaza Paving (512x512 crisp tiled detail)
+  const conc = makeCanvas(512, 512);
+  conc.ctx.fillStyle = '#aba69c';
+  conc.ctx.fillRect(0, 0, 512, 512);
+  addNoise(conc.ctx, 512, 512, 0.16, true);
+  addNoise(conc.ctx, 512, 512, 0.08, false);
+  // Subtle paving slab variation
+  for (let row = 0; row < 4; row++) {
+    for (let col = 0; col < 4; col++) {
+      const shade = Math.floor((Math.random() - 0.5) * 18);
+      conc.ctx.fillStyle = shade > 0 ? `rgba(255,250,240,${shade / 255})` : `rgba(40,38,34,${-shade / 255})`;
+      conc.ctx.fillRect(col * 128 + 2, row * 128 + 2, 124, 124);
+    }
   }
-  const concrete = finalizeTex(conc.c, 4, 4, true);
+  conc.ctx.strokeStyle = 'rgba(58,54,48,0.42)';
+  conc.ctx.lineWidth = 3;
+  for (let i = 0; i <= 512; i += 128) {
+    conc.ctx.beginPath(); conc.ctx.moveTo(i, 0); conc.ctx.lineTo(i, 512); conc.ctx.stroke();
+    conc.ctx.beginPath(); conc.ctx.moveTo(0, i); conc.ctx.lineTo(512, i); conc.ctx.stroke();
+  }
+  const concrete = finalizeTex(conc.c, 3, 3, true);
 
-  // 3. Cubbon Park Grass & Earth
-  const gr = makeCanvas(256, 256);
-  gr.ctx.fillStyle = '#476e36';
-  gr.ctx.fillRect(0, 0, 256, 256);
-  for (let i = 0; i < 2200; i++) {
-    const x = Math.random() * 256;
-    const y = Math.random() * 256;
-    gr.ctx.fillStyle = Math.random() > 0.45 ? 'rgba(92,135,58,0.45)' : 'rgba(42,68,28,0.42)';
-    gr.ctx.fillRect(x, y, 3, 2);
+  // 3. Natural Lush Cubbon Park Grass (512x512 fine blades & dappled soil — never pixelated!)
+  const gr = makeCanvas(512, 512);
+  gr.ctx.fillStyle = '#476832';
+  gr.ctx.fillRect(0, 0, 512, 512);
+  // Soft organic dappled soil & moss patches
+  for (let i = 0; i < 42; i++) {
+    const px = Math.random() * 512;
+    const py = Math.random() * 512;
+    const rad = 26 + Math.random() * 68;
+    const gPatch = gr.ctx.createRadialGradient(px, py, 2, px, py, rad);
+    const warm = Math.random() > 0.55;
+    gPatch.addColorStop(0, warm ? 'rgba(98,128,54,0.28)' : 'rgba(42,66,28,0.3)');
+    gPatch.addColorStop(1, 'rgba(71,104,50,0)');
+    gr.ctx.fillStyle = gPatch;
+    gr.ctx.beginPath(); gr.ctx.arc(px, py, rad, 0, Math.PI * 2); gr.ctx.fill();
   }
-  // Tiny pink Tabebuia fallen petals hint
-  for (let i = 0; i < 45; i++) {
-    gr.ctx.fillStyle = 'rgba(244,160,188,0.35)';
-    gr.ctx.fillRect(Math.random() * 256, Math.random() * 256, 2, 2);
+  // Fine crisp grass blades
+  for (let i = 0; i < 9500; i++) {
+    const x = Math.random() * 512;
+    const y = Math.random() * 512;
+    gr.ctx.fillStyle = Math.random() > 0.48 ? 'rgba(104,142,58,0.38)' : 'rgba(36,58,22,0.36)';
+    gr.ctx.fillRect(x, y, 2, 4 + Math.random() * 3);
   }
-  const grass = finalizeTex(gr.c, 18, 18, true);
+  // Subtle fallen Tabebuia petals
+  for (let i = 0; i < 90; i++) {
+    gr.ctx.fillStyle = 'rgba(218,150,174,0.32)';
+    gr.ctx.fillRect(Math.random() * 512, Math.random() * 512, 2.5, 2.5);
+  }
+  const grass = finalizeTex(gr.c, 16, 16, true);
+
+  // Soft radial alpha mask so Cubbon Park melts organically into surrounding ground!
+  const pm = makeCanvas(256, 256);
+  const pmg = pm.ctx.createRadialGradient(128, 128, 72, 128, 128, 126);
+  pmg.addColorStop(0.0, 'rgba(255,255,255,1)');
+  pmg.addColorStop(0.76, 'rgba(255,255,255,0.96)');
+  pmg.addColorStop(1.0, 'rgba(255,255,255,0)');
+  pm.ctx.fillStyle = pmg;
+  pm.ctx.fillRect(0, 0, 256, 256);
+  const parkMask = new THREE.CanvasTexture(pm.c);
+
+  // Crisp Urban Courtyard Ground (replaces blurry satellite pixels at eye level!)
+  const ug = makeCanvas(512, 512);
+  ug.ctx.fillStyle = '#8b877d';
+  ug.ctx.fillRect(0, 0, 512, 512);
+  addNoise(ug.ctx, 512, 512, 0.22, true);
+  addNoise(ug.ctx, 512, 512, 0.12, false);
+  // Subtle dry soil & pavement blocks
+  for (let i = 0; i < 28; i++) {
+    const px = Math.random() * 512;
+    const py = Math.random() * 512;
+    const rad = 32 + Math.random() * 75;
+    const ugP = ug.ctx.createRadialGradient(px, py, 4, px, py, rad);
+    ugP.addColorStop(0, Math.random() > 0.4 ? 'rgba(98,108,82,0.22)' : 'rgba(116,108,96,0.24)');
+    ugP.addColorStop(1, 'rgba(139,135,125,0)');
+    ug.ctx.fillStyle = ugP;
+    ug.ctx.beginPath(); ug.ctx.arc(px, py, rad, 0, Math.PI * 2); ug.ctx.fill();
+  }
+  ug.ctx.strokeStyle = 'rgba(62,59,54,0.24)';
+  ug.ctx.lineWidth = 2;
+  for (let i = 0; i <= 512; i += 64) {
+    ug.ctx.beginPath(); ug.ctx.moveTo(i, 0); ug.ctx.lineTo(i, 512); ug.ctx.stroke();
+    ug.ctx.beginPath(); ug.ctx.moveTo(0, i); ug.ctx.lineTo(512, i); ug.ctx.stroke();
+  }
+  const urbanGround = finalizeTex(ug.c, 42, 42, true);
 
   // 4. Vidhana Soudha Neo-Dravidian Granite Facade
   const vs = makeCanvas(256, 256);
@@ -276,8 +333,8 @@ export function createTextures() {
     tex.anisotropy = 4;
     return tex;
   };
-  const leafGreen = makeLeafCard(['#1f5425', '#2a6b2e', '#3a8238', '#4a913d', '#1b4720']);
-  const leafPink = makeLeafCard(['#e06c9f', '#f28fb6', '#f7b2cd', '#d4588c', '#3c7036']);
+  const leafGreen = makeLeafCard(['#1e4722', '#295b2a', '#356d30', '#427c36', '#193b1c']);
+  const leafPink = makeLeafCard(['#c26d8b', '#d188a1', '#dfb0c0', '#2d582e', '#3a6a35', '#b85c7b']);
 
   // 12. High-Detail Building Bump Map (recessed windows & stone lines)
   const bmp = makeCanvas(256, 256);
@@ -313,29 +370,34 @@ export function createTextures() {
   const cloudTex = new THREE.CanvasTexture(cl.c);
   cloudTex.colorSpace = THREE.SRGBColorSpace;
 
-  // 14. Modern Warm Corporate Glass / Concrete Bengaluru Office Facade
+  // 14. Modern Warm Corporate Glass / Concrete Bengaluru Office Facade (subtle natural tones!)
   const mod = makeCanvas(256, 256);
-  mod.ctx.fillStyle = '#d7dadf';
+  mod.ctx.fillStyle = '#c8cbd0';
   mod.ctx.fillRect(0, 0, 256, 256);
+  addNoise(mod.ctx, 256, 256, 0.08, true);
   for (let y = 14; y < 248; y += 46) {
-    mod.ctx.fillStyle = '#20425c';
-    mod.ctx.fillRect(8, y, 240, 28);
-    mod.ctx.fillStyle = 'rgba(165, 218, 252, 0.25)';
-    mod.ctx.fillRect(10, y + 2, 110, 24);
-    mod.ctx.fillStyle = '#b4bcc6';
+    mod.ctx.fillStyle = '#25394a';
+    mod.ctx.fillRect(10, y, 236, 26);
+    mod.ctx.fillStyle = 'rgba(182, 212, 232, 0.18)';
+    mod.ctx.fillRect(12, y + 2, 95, 22);
+    mod.ctx.fillStyle = 'rgba(0, 0, 0, 0.16)';
+    mod.ctx.fillRect(0, y + 26, 256, 4);
+    mod.ctx.fillStyle = '#adb3bc';
     mod.ctx.fillRect(0, y + 30, 256, 16);
-    for (let x = 8; x < 248; x += 48) {
-      mod.ctx.fillStyle = '#8b95a3';
-      mod.ctx.fillRect(x, y, 4, 28);
+    for (let x = 10; x < 246; x += 48) {
+      mod.ctx.fillStyle = '#7e8691';
+      mod.ctx.fillRect(x, y, 4, 26);
     }
   }
-  const facadeModern = finalizeTex(mod.c, 1, 2, true);
+  const facadeModern = finalizeTex(mod.c, 1, 1, true);
 
   return {
     asphalt,
     asphaltBump,
     concrete,
     grass,
+    parkMask,
+    urbanGround,
     vidhanaFacade,
     glassTower,
     facadeCream,

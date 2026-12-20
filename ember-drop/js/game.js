@@ -10,8 +10,8 @@ import { sound } from './audio.js';
 import {
   createCharacterMesh, setCharacterSkin, setCharacterWeapon,
   animateCharacter, triggerHitFlash, preloadRealSoldier,
-} from './character.js?v=9';
-import { World, getTerrainHeight, getNearestPOI } from './world.js?v=9';
+} from './character.js?v=10';
+import { World, getTerrainHeight, getNearestPOI } from './world.js?v=10';
 import { NetManager } from './net.js';
 
 const $ = (id) => document.getElementById(id);
@@ -2160,7 +2160,7 @@ class EmberDropGame {
     this.lastTime = now;
     this.elapsed += dt;
 
-    this.world.update(dt, this.elapsed);
+    this.world.update(dt, this.elapsed, this.camera.position.y);
 
     if (this.state === 'LOBBY') {
       animateCharacter(this.lobbyAvatar, dt, { speed: 0 });
