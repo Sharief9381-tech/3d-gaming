@@ -4,13 +4,13 @@ import {
   SKINS, WEAPONS, POIS, ZONE_PHASES, BOT_NAMES, MAX_PLAYERS,
   PLAYER_MAX_HP, PLAYER_MAX_ARMOR, PLAYER_RADIUS, PLAYER_HEIGHT,
   CROUCH_HEIGHT, GRAVITY, HALF_WORLD,
-} from './config.js?v=7';
+} from './config.js?v=8';
 import { latLonToWorld } from './geo.js';
 import { sound } from './audio.js';
 import {
   createCharacterMesh, setCharacterSkin, setCharacterWeapon,
   animateCharacter, triggerHitFlash, preloadRealSoldier,
-} from './character.js?v=14';
+} from './character.js?v=15';
 import { World, getTerrainHeight, getNearestPOI } from './world.js?v=17';
 import { NetManager } from './net.js?v=18';
 
@@ -162,7 +162,9 @@ class EmberDropGame {
     ui.gameRoot?.classList.toggle('is-touch', this.isTouch);
     this.updateOrientationUI();
     preloadRealSoldier((msg) => {
-      if (ui.humanStatus) ui.humanStatus.textContent = msg;
+      if (ui.humanStatus) {
+        ui.humanStatus.textContent = this.selectedSkin === 'bhai' ? 'MODEL: BHAI 3D' : msg;
+      }
     });
     this.lastWeaponSig = '';
 
@@ -295,8 +297,12 @@ class EmberDropGame {
     ui.skinPicker.innerHTML = '';
     SKINS.forEach((s) => {
       const btn = document.createElement('button');
-      btn.className = 'skin-swatch' + (s.id === this.selectedSkin ? ' active' : '');
-      btn.style.background = `linear-gradient(135deg, ${s.primary} 55%, ${s.secondary} 100%)`;
+      const isBhai = s.id === 'bhai';
+      btn.className = 'skin-swatch' + (isBhai ? ' skin-swatch-bhai' : '') + (s.id === this.selectedSkin ? ' active' : '');
+      btn.style.background = isBhai
+        ? 'linear-gradient(135deg, #090d14 0%, #090d14 50%, #10b981 100%)'
+        : `linear-gradient(135deg, ${s.primary} 55%, ${s.secondary} 100%)`;
+      if (isBhai) btn.textContent = 'BHAI';
       btn.title = s.name;
       btn.addEventListener('click', () => {
         sound.unlock();
@@ -305,6 +311,9 @@ class EmberDropGame {
         ui.skinPicker.querySelectorAll('.skin-swatch').forEach((el) => el.classList.remove('active'));
         btn.classList.add('active');
         setCharacterSkin(this.lobbyAvatar, s.id);
+        if (ui.humanStatus) {
+          ui.humanStatus.textContent = s.id === 'bhai' ? 'MODEL: BHAI 3D' : 'HUMAN: REAL 3D';
+        }
       });
       ui.skinPicker.appendChild(btn);
     });
