@@ -4,13 +4,13 @@ import {
   SKINS, WEAPONS, POIS, ZONE_PHASES, BOT_NAMES, MAX_PLAYERS,
   PLAYER_MAX_HP, PLAYER_MAX_ARMOR, PLAYER_RADIUS, PLAYER_HEIGHT,
   CROUCH_HEIGHT, GRAVITY, HALF_WORLD,
-} from './config.js?v=8';
+} from './config.js?v=9';
 import { latLonToWorld } from './geo.js';
 import { sound } from './audio.js';
 import {
   createCharacterMesh, setCharacterSkin, setCharacterWeapon,
   animateCharacter, triggerHitFlash, preloadRealSoldier,
-} from './character.js?v=15';
+} from './character.js?v=16';
 import { World, getTerrainHeight, getNearestPOI } from './world.js?v=17';
 import { NetManager } from './net.js?v=18';
 
@@ -163,7 +163,7 @@ class EmberDropGame {
     this.updateOrientationUI();
     preloadRealSoldier((msg) => {
       if (ui.humanStatus) {
-        ui.humanStatus.textContent = this.selectedSkin === 'bhai' ? 'MODEL: BHAI 3D' : msg;
+        ui.humanStatus.textContent = this.selectedSkin === 'bhai' ? 'BHAI: REAL 3D HUMAN' : msg;
       }
     });
     this.lastWeaponSig = '';
@@ -312,7 +312,7 @@ class EmberDropGame {
         btn.classList.add('active');
         setCharacterSkin(this.lobbyAvatar, s.id);
         if (ui.humanStatus) {
-          ui.humanStatus.textContent = s.id === 'bhai' ? 'MODEL: BHAI 3D' : 'HUMAN: REAL 3D';
+          ui.humanStatus.textContent = s.id === 'bhai' ? 'BHAI: REAL 3D HUMAN' : 'HUMAN: REAL 3D';
         }
       });
       ui.skinPicker.appendChild(btn);
