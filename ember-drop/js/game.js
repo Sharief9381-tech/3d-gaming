@@ -12,7 +12,7 @@ import {
   animateCharacter, triggerHitFlash, preloadRealSoldier,
 } from './character.js?v=14';
 import { World, getTerrainHeight, getNearestPOI } from './world.js?v=17';
-import { NetManager } from './net.js';
+import { NetManager } from './net.js?v=18';
 
 const $ = (id) => document.getElementById(id);
 
@@ -236,10 +236,17 @@ class EmberDropGame {
         ui.roomPanel.classList.remove('hidden');
         ui.roomCodeDisplay.textContent = code;
         ui.startOnline.classList.toggle('hidden', !this.net.isHost);
-        ui.roomMsg.textContent = this.net.isHost ? 'Share the code or link, then click START MATCH!' : 'Waiting for host to start match...';
+        ui.roomMsg.textContent = this.net.isHost
+          ? `${roster.length} player(s) in room — share code or link, then click START MATCH!`
+          : 'Waiting for host to start match...';
         this.renderRoster(roster);
       },
-      onRoster: (roster) => this.renderRoster(roster),
+      onRoster: (roster) => {
+        this.renderRoster(roster);
+        if (this.net.isHost && this.state === 'LOBBY') {
+          ui.roomMsg.textContent = `${roster.length} player(s) in room — share code or link, then click START MATCH!`;
+        }
+      },
       onError: (msg) => {
         ui.roomPanel.classList.remove('hidden');
         ui.roomMsg.textContent = msg;
@@ -841,23 +848,11 @@ class EmberDropGame {
     const myId = online ? this.net.myId : 'local';
 
     if (online && this.net.isHost) {
+      // Friends-only room: NO bots added!
       const roster = this.net.getRoster();
       const playerDefs = roster.map((p) => ({
         id: p.id, name: p.name, skin: p.skin, isBot: false,
       }));
-      const usedNames = new Set(playerDefs.map((p) => p.name));
-      let botIdx = 0;
-      while (playerDefs.length < MAX_PLAYERS) {
-        const bname = BOT_NAMES[botIdx % BOT_NAMES.length] + (botIdx >= BOT_NAMES.length ? botIdx : '');
-        botIdx++;
-        if (usedNames.has(bname)) continue;
-        playerDefs.push({
-          id: 'bot-' + botIdx,
-          name: bname,
-          skin: SKINS[Math.floor(Math.random() * SKINS.length)].id,
-          isBot: true,
-        });
-      }
       this.net.broadcast({
         t: 'start',
         plane: this.plane,
@@ -869,9 +864,9 @@ class EmberDropGame {
           id: p.id,
           name: p.name,
           skin: p.skin,
-          isBot: p.isBot,
+          isBot: false,
           isMe: p.id === myId,
-          isRemote: !p.isBot && p.id !== myId,
+          isRemote: p.id !== myId,
           x: this.plane.startX,
           y: 78,
           z: this.plane.startZ,
@@ -879,11 +874,12 @@ class EmberDropGame {
       }
     } else if (online && seedPacket?.players) {
       for (const p of seedPacket.players) {
+        if (p.isBot) continue;
         this.createActor({
           id: p.id,
           name: p.name,
           skin: p.skin,
-          isBot: p.isBot,
+          isBot: false,
           isMe: p.id === myId,
           isRemote: p.id !== myId,
           x: this.plane.startX,
@@ -892,7 +888,7 @@ class EmberDropGame {
         });
       }
     } else {
-      // Solo vs 19 bots
+      // Solo practice / free roam (NO bots!)
       this.createActor({
         id: 'local',
         name: this.playerName,
@@ -902,17 +898,6 @@ class EmberDropGame {
         y: 78,
         z: this.plane.startZ,
       });
-      for (let i = 0; i < MAX_PLAYERS - 1; i++) {
-        this.createActor({
-          id: 'bot-' + (i + 1),
-          name: BOT_NAMES[i % BOT_NAMES.length],
-          skin: SKINS[(i + 1) % SKINS.length].id,
-          isBot: true,
-          x: this.plane.startX,
-          y: 78,
-          z: this.plane.startZ,
-        });
-      }
     }
 
     this.spawnInitialLoot();
@@ -2384,23 +2369,8 @@ class EmberDropGame {
     if (this.net.isHost) {
       this.snapTimer -= dt;
       if (this.snapTimer <= 0) {
-        this.snapTimer = 0.08;
-        const actors = [];
-        for (const a of this.actors.values()) {
-          if (!a.isBot) continue;
-          actors.push({
-            id: a.id,
-            x: +a.pos.x.toFixed(1),
-            y: +a.pos.y.toFixed(1),
-            z: +a.pos.z.toFixed(1),
-            yaw: +a.yaw.toFixed(2),
-            hp: Math.round(a.hp),
-            al: a.alive,
-            ip: a.inPlane,
-            dr: a.dropping,
-          });
-        }
-        this.net.broadcast({ t: 'snap', zone: this.zone, actors });
+        this.snapTimer = 0.5;
+        this.net.broadcast({ t: 'snap', zone: this.zone, actors: [] });
       }
     }
   }

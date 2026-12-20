@@ -78,8 +78,9 @@ export class NetManager {
     });
 
     this.peer.on('error', (err) => {
-      this.cb.onError?.(err?.type === 'unavailable-id' ? 'Room code taken, try again.' : `Network error: ${err?.message || err?.type}`);
-      this.leave();
+      const msg = err?.type === 'unavailable-id' ? 'Room code taken, try again.' : `Network error: ${err?.message || err?.type}`;
+      this.leave(true);
+      this.cb.onError?.(msg);
     });
   }
 
@@ -122,19 +123,20 @@ export class NetManager {
       });
 
       conn.on('close', () => {
+        this.leave(true);
         this.cb.onError?.('Disconnected from host.');
-        this.leave();
       });
 
       conn.on('error', () => {
+        this.leave(true);
         this.cb.onError?.('Could not connect to room.');
-        this.leave();
       });
     });
 
     this.peer.on('error', (err) => {
-      this.cb.onError?.(err?.type === 'peer-unavailable' ? 'Room not found.' : `Network error: ${err?.message || err?.type}`);
-      this.leave();
+      const msg = err?.type === 'peer-unavailable' ? 'Room not found.' : `Network error: ${err?.message || err?.type}`;
+      this.leave(true);
+      this.cb.onError?.(msg);
     });
   }
 
@@ -164,7 +166,7 @@ export class NetManager {
     if (conn?.open) conn.send(msg);
   }
 
-  leave() {
+  leave(keepPanel = false) {
     for (const conn of this.connections.values()) {
       try { conn.close(); } catch {}
     }
@@ -182,6 +184,6 @@ export class NetManager {
     this.roomCode = '';
     this.myId = 'local';
     this.cb.onStatus?.('READY');
-    this.cb.onLeave?.();
+    if (!keepPanel) this.cb.onLeave?.();
   }
 }
