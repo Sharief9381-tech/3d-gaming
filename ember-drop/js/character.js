@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { clone as cloneSkinned } from 'three/addons/utils/SkeletonUtils.js';
-import { SKINS, WEAPONS } from './config.js';
+import { SKINS, WEAPONS } from './config.js?v=8';
 
 // Real human avatar with face, skin, hair, eyes & casual clothes (official Three.js repo, 1.8 MB!)
 const HUMAN_GLB_URLS = [
@@ -149,13 +149,17 @@ export function preloadRealSoldier(onLoaded) {
       return humanProto;
     }
 
-    // All CDN mirrors failed — reveal procedural fallback cleanly
+    // All CDN mirrors failed — reveal procedural fallback cleanly (keep BHAI 3D card if active)
     while (upgradeQueue.length > 0) {
       const item = upgradeQueue.shift();
       if (item && item.root && item.root.userData) {
-        if (item.root.userData.proceduralBody) item.root.userData.proceduralBody.visible = true;
-        if (item.root.userData.weaponMount) item.root.userData.weaponMount.visible = true;
-        if (item.root.userData.shadowDisc) item.root.userData.shadowDisc.visible = true;
+        if (item.root.userData.skinId === 'bhai') {
+          applyBhaiMode(item.root, true);
+        } else {
+          if (item.root.userData.proceduralBody) item.root.userData.proceduralBody.visible = true;
+          if (item.root.userData.weaponMount) item.root.userData.weaponMount.visible = true;
+          if (item.root.userData.shadowDisc) item.root.userData.shadowDisc.visible = true;
+        }
       }
     }
     notify('HUMAN: FALLBACK');
@@ -318,6 +322,10 @@ function attachRealSoldierModel(root, skinId) {
   u.actions = actions;
   u.activeAnim = 'idle';
   u.animState = { speed: 0, sprint: 0, aim: 0, crouch: 0, air: 0, drop: 0, reload: 0, recoil: 0 };
+
+  if (u.skinId === 'bhai') {
+    applyBhaiMode(root, true);
+  }
 }
 
 function createWeaponMesh(weaponId = 'ar') {
@@ -480,6 +488,284 @@ function makeSoftShadowTexture() {
 
 const SOFT_SHADOW_TEX = makeSoftShadowTexture();
 
+let cachedBhaiCardTex = null;
+let cachedBhaiLabelTex = null;
+
+function makeBhaiCardTexture() {
+  if (cachedBhaiCardTex) return cachedBhaiCardTex;
+  const w = 1024;
+  const h = 256;
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  const ctx = c.getContext('2d');
+
+  // White background + subtle top dot-grid strip matching the uploaded screenshot
+  ctx.fillStyle = '#fafafa';
+  ctx.fillRect(0, 0, w, h);
+  ctx.fillStyle = '#e5e7eb';
+  for (let gx = 8; gx < w; gx += 16) {
+    for (let gy = 8; gy < 28; gy += 12) {
+      ctx.fillRect(gx, gy, 2, 2);
+    }
+  }
+
+  // Dark marquee banner bar
+  const barY = 26;
+  const barH = 48;
+  ctx.fillStyle = '#090d14';
+  ctx.fillRect(0, barY, w, barH);
+
+  const items = [
+    'AI & LLM PIPELINES',
+    'SECURITY ENGINEERING',
+    'CLINICAL NLP SYSTEMS',
+    'KINETIC LABS',
+    'FULL-STACK PLATFORMS',
+    'AI & LLM PIPELINES',
+  ];
+  ctx.font = '600 13px "Courier New", ui-monospace, monospace';
+  ctx.textBaseline = 'middle';
+  let mx = 16;
+  const my = barY + barH / 2 + 1;
+  const drawStar = (sx, sy, r) => {
+    ctx.fillStyle = '#10b981';
+    ctx.beginPath();
+    ctx.moveTo(sx, sy - r);
+    ctx.quadraticCurveTo(sx + r * 0.18, sy - r * 0.18, sx + r, sy);
+    ctx.quadraticCurveTo(sx + r * 0.18, sy + r * 0.18, sx, sy + r);
+    ctx.quadraticCurveTo(sx - r * 0.18, sy + r * 0.18, sx - r, sy);
+    ctx.quadraticCurveTo(sx - r * 0.18, sy - r * 0.18, sx, sy - r);
+    ctx.closePath();
+    ctx.fill();
+  };
+  for (const label of items) {
+    drawStar(mx + 5, my, 5.5);
+    mx += 22;
+    ctx.fillStyle = '#f1f5f9';
+    // Tracked uppercase lettering
+    for (let i = 0; i < label.length; i++) {
+      const ch = label[i];
+      ctx.fillText(ch, mx, my);
+      mx += ctx.measureText(ch).width + 1.3;
+    }
+    mx += 20;
+  }
+
+  // Clean pure white lower section
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, barY + barH, w, h - (barY + barH));
+
+  // Eyebrow: "01 · SHIPPED SYSTEMS"
+  ctx.font = '700 13px "Courier New", ui-monospace, monospace';
+  ctx.fillStyle = '#2563eb';
+  const eyebrow = '01 · SHIPPED SYSTEMS';
+  let ex = 56;
+  for (let i = 0; i < eyebrow.length; i++) {
+    ctx.fillText(eyebrow[i], ex, 158);
+    ex += ctx.measureText(eyebrow[i]).width + 1.8;
+  }
+
+  // Headline: "Engineered for real-world scale."
+  ctx.font = '700 44px Inter, system-ui, -apple-system, sans-serif';
+  ctx.fillStyle = '#0a0d14';
+  ctx.textBaseline = 'alphabetic';
+  ctx.fillText('Engineered for real-world scale.', 56, 214);
+
+  // Filter pills on the right: All | Full-Stack | AI / ML | Security
+  const pills = [
+    { text: 'All', active: true, pw: 52 },
+    { text: 'Full-Stack', active: false, pw: 90 },
+    { text: 'AI / ML', active: false, pw: 74 },
+    { text: 'Security', active: false, pw: 82 },
+  ];
+  const pillH = 34;
+  const pillY = 183;
+  let totalW = pills.reduce((sum, p) => sum + p.pw, 0) + (pills.length - 1) * 10;
+  let px = w - 42 - totalW;
+  ctx.font = '600 13px Inter, system-ui, -apple-system, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  for (const p of pills) {
+    ctx.beginPath();
+    ctx.roundRect(px, pillY, p.pw, pillH, pillH / 2);
+    if (p.active) {
+      ctx.fillStyle = '#0a0d14';
+      ctx.fill();
+      ctx.fillStyle = '#ffffff';
+    } else {
+      ctx.fillStyle = '#ffffff';
+      ctx.fill();
+      ctx.strokeStyle = '#cbd5e1';
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+      ctx.fillStyle = '#334155';
+    }
+    ctx.fillText(p.text, px + p.pw / 2, pillY + pillH / 2 + 0.5);
+    px += p.pw + 10;
+  }
+
+  // Subtle bottom divider line
+  ctx.fillStyle = '#e2e8f0';
+  ctx.fillRect(0, h - 3, w, 3);
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  cachedBhaiCardTex = tex;
+  return tex;
+}
+
+function makeBhaiNameplateTexture() {
+  if (cachedBhaiLabelTex) return cachedBhaiLabelTex;
+  const c = document.createElement('canvas');
+  c.width = 256;
+  c.height = 72;
+  const ctx = c.getContext('2d');
+  ctx.beginPath();
+  ctx.roundRect(12, 10, 232, 52, 26);
+  ctx.fillStyle = 'rgba(9, 13, 20, 0.90)';
+  ctx.fill();
+  ctx.strokeStyle = '#10b981';
+  ctx.lineWidth = 4;
+  ctx.stroke();
+  ctx.font = '700 32px "Chakra Petch", system-ui, sans-serif';
+  ctx.fillStyle = '#f8fafc';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('BHAI', 128, 37);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  cachedBhaiLabelTex = tex;
+  return tex;
+}
+
+function createBhai3DModel() {
+  const g = new THREE.Group();
+  g.name = 'BHAI';
+  const cardTex = makeBhaiCardTexture();
+  const labelTex = makeBhaiNameplateTexture();
+
+  const frameMat = new THREE.MeshStandardMaterial({ color: 0x0b1018, roughness: 0.34, metalness: 0.72 });
+  const steelMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.3, metalness: 0.85 });
+  const trimMat = new THREE.MeshStandardMaterial({
+    color: 0x10b981,
+    emissive: 0x059669,
+    emissiveIntensity: 0.7,
+    roughness: 0.25,
+    metalness: 0.35,
+  });
+  const cardFaceMat = new THREE.MeshStandardMaterial({
+    map: cardTex,
+    roughness: 0.42,
+    metalness: 0.05,
+    emissive: 0x000000,
+  });
+
+  // Grounded 3D pedestal base + emerald trim strip
+  const base = new THREE.Mesh(new THREE.BoxGeometry(0.96, 0.1, 0.44), frameMat);
+  base.position.set(0, 0.05, 0);
+  base.castShadow = true;
+  base.receiveShadow = true;
+  const baseTrim = new THREE.Mesh(new THREE.BoxGeometry(1.0, 0.025, 0.48), trimMat);
+  baseTrim.position.set(0, 0.105, 0);
+
+  // Twin brushed-steel vertical support struts
+  const postGeo = new THREE.CylinderGeometry(0.04, 0.05, 0.88, 10);
+  const leftPost = new THREE.Mesh(postGeo, steelMat);
+  leftPost.position.set(-0.52, 0.54, 0);
+  leftPost.castShadow = true;
+  const rightPost = new THREE.Mesh(postGeo, steelMat);
+  rightPost.position.set(0.52, 0.54, 0);
+  rightPost.castShadow = true;
+
+  // Main 3D beveled card slab (BHAI billboard monolith)
+  const slabY = 1.24;
+  const slabW = 1.92;
+  const slabH = 0.54;
+  const slabD = 0.14;
+  const slab = new THREE.Mesh(new THREE.BoxGeometry(slabW, slabH, slabD), frameMat);
+  slab.position.set(0, slabY, 0);
+  slab.castShadow = true;
+  slab.receiveShadow = true;
+
+  // Emerald rim accent strips around the card frame
+  const topRim = new THREE.Mesh(new THREE.BoxGeometry(slabW + 0.04, 0.028, slabD + 0.02), trimMat);
+  topRim.position.set(0, slabY + slabH / 2 + 0.012, 0);
+  const botRim = new THREE.Mesh(new THREE.BoxGeometry(slabW + 0.04, 0.028, slabD + 0.02), trimMat);
+  botRim.position.set(0, slabY - slabH / 2 - 0.012, 0);
+  const leftRim = new THREE.Mesh(new THREE.BoxGeometry(0.032, slabH + 0.05, slabD + 0.02), trimMat);
+  leftRim.position.set(-slabW / 2 - 0.014, slabY, 0);
+  const rightRim = new THREE.Mesh(new THREE.BoxGeometry(0.032, slabH + 0.05, slabD + 0.02), trimMat);
+  rightRim.position.set(slabW / 2 + 0.014, slabY, 0);
+
+  // Crisp front (-Z gameplay forward) and back (+Z camera side) screenshot faces (un-mirrored both ways!)
+  const faceGeo = new THREE.PlaneGeometry(slabW - 0.08, slabH - 0.06);
+  const frontFace = new THREE.Mesh(faceGeo, cardFaceMat);
+  frontFace.position.set(0, slabY, -slabD / 2 - 0.004);
+  frontFace.rotation.y = Math.PI;
+  const backFace = new THREE.Mesh(faceGeo, cardFaceMat);
+  backFace.position.set(0, slabY, slabD / 2 + 0.004);
+
+  // Floating "BHAI" nameplate badge sprite
+  const labelMat = new THREE.SpriteMaterial({ map: labelTex, transparent: true, depthTest: false });
+  const labelSprite = new THREE.Sprite(labelMat);
+  labelSprite.position.set(0, 1.82, 0);
+  labelSprite.scale.set(0.96, 0.27, 1);
+
+  g.add(base, baseTrim, leftPost, rightPost, slab, topRim, botRim, leftRim, rightRim, frontFace, backFace, labelSprite);
+
+  const bhaiMats = [
+    { mat: frameMat, origColor: frameMat.color.clone(), origEmissive: frameMat.emissive.clone() },
+    { mat: trimMat, origColor: trimMat.color.clone(), origEmissive: trimMat.emissive.clone() },
+    { mat: cardFaceMat, origColor: cardFaceMat.color.clone(), origEmissive: cardFaceMat.emissive.clone() },
+  ];
+  g.userData.bhaiMats = bhaiMats;
+  return g;
+}
+
+function applyBhaiMode(root, active) {
+  const u = root.userData;
+  u.isBhai = Boolean(active);
+  if (active) {
+    if (!u.bhaiGroup) {
+      u.bhaiGroup = createBhai3DModel();
+      u.bhaiMats = u.bhaiGroup.userData.bhaiMats;
+      u.bodyPivot.add(u.bhaiGroup);
+    }
+    u.bhaiGroup.visible = true;
+    if (u.realHolder) u.realHolder.visible = false;
+    if (u.proceduralBody) u.proceduralBody.visible = false;
+    if (u.shadowDisc) u.shadowDisc.visible = true;
+    if (u.weaponMount) {
+      if (u.weaponMount.parent !== u.bodyPivot) {
+        u.weaponMount.parent?.remove(u.weaponMount);
+        u.bodyPivot.add(u.weaponMount);
+      }
+      u.weaponMount.scale.setScalar(1.1);
+      u.weaponMount.position.set(1.02, 1.12, -0.14);
+      u.weaponMount.rotation.set(0, 0, 0);
+      u.weaponMount.visible = true;
+      u.weaponAttachedToBone = false;
+    }
+  } else {
+    if (u.bhaiGroup) u.bhaiGroup.visible = false;
+    if (u.realHolder) {
+      u.realHolder.visible = true;
+      attachWeaponToHand(u, u.realHolder, u.boneRig, u.isTrueHuman);
+    } else if (u.proceduralBody) {
+      u.proceduralBody.visible = true;
+      if (u.weaponMount) {
+        u.weaponMount.position.set(0.32, 1.18, -0.44);
+        u.weaponMount.rotation.set(0, 0, 0);
+        u.weaponMount.scale.setScalar(1.18);
+        u.weaponMount.visible = true;
+        u.weaponAttachedToBone = false;
+      }
+    }
+  }
+}
+
 export function createCharacterMesh(skinId = 'urban', showHpBar = false) {
   const skin = SKINS.find((s) => s.id === skinId) || SKINS[0];
   const root = new THREE.Group();
@@ -614,11 +900,16 @@ export function createCharacterMesh(skinId = 'urban', showHpBar = false) {
     weaponMount, muzzleFlash, gunMesh, parachute, shadowDisc,
     bodyMat, secMat, accMat, visorMat,
     hpGroup, hpFill,
+    skinId,
     currentWeaponId: 'ar', flashTimer: 0,
     origPrimary: new THREE.Color(skin.primary),
     animPhase: Math.random() * Math.PI * 2,
-    isRealSoldier: false, isTrueHuman: false, weaponAttachedToBone: false, realMats: [], mixer: null, actions: null, activeAnim: 'idle',
+    isRealSoldier: false, isTrueHuman: false, isBhai: false, bhaiGroup: null, bhaiMats: null, weaponAttachedToBone: false, realMats: [], mixer: null, actions: null, activeAnim: 'idle',
   };
+
+  if (skinId === 'bhai') {
+    applyBhaiMode(root, true);
+  }
 
   // Attach real human GLB immediately if ready, or queue for hot-swap!
   if (humanProto) {
@@ -634,11 +925,19 @@ export function createCharacterMesh(skinId = 'urban', showHpBar = false) {
 export function setCharacterSkin(root, skinId) {
   const skin = SKINS.find((s) => s.id === skinId) || SKINS[0];
   const u = root.userData;
+  u.skinId = skinId;
   u.bodyMat.color.set(skin.primary);
   u.secMat.color.set(skin.secondary);
   u.accMat.color.set(skin.accent);
   u.visorMat.color.set(skin.visor);
   u.origPrimary.set(skin.primary);
+  if (skinId === 'bhai') {
+    applyBhaiMode(root, true);
+    return;
+  }
+  if (u.isBhai) {
+    applyBhaiMode(root, false);
+  }
   if (u.isRealSoldier && u.realMats) {
     const applyTint = skinId !== 'urban';
     const tint = applyTint ? new THREE.Color(skin.primary).lerp(new THREE.Color(0xffffff), 0.72) : new THREE.Color(0xffffff);
@@ -844,15 +1143,29 @@ export function animateCharacter(root, dt, { speed = 0, sprint = false, aim = fa
           if (item.mat.emissive) item.mat.emissive.setHex(0x000000);
         }
       }
+      if (u.bhaiMats) {
+        for (const item of u.bhaiMats) {
+          item.mat.color.copy(item.origColor);
+          if (item.mat.emissive) item.mat.emissive.copy(item.origEmissive);
+        }
+      }
     }
   }
 
   if (u.muzzleFlash.visible) u.muzzleFlash.rotation.z += dt * 45;
   u.parachute.visible = dropping;
-  if (u.shadowDisc) u.shadowDisc.visible = !dropping && grounded && (u.isRealSoldier || u.proceduralBody?.visible);
+  if (u.shadowDisc) u.shadowDisc.visible = !dropping && grounded && (u.isBhai || u.isRealSoldier || u.proceduralBody?.visible);
   u.bodyPivot.rotation.x = THREE.MathUtils.lerp(u.bodyPivot.rotation.x, dropping ? 0.14 : 0, Math.min(1, dt * 8));
 
-  if (u.isRealSoldier && u.mixer && u.actions) {
+  if (u.isBhai && u.bhaiGroup) {
+    u.animPhase += dt * (speed > 0.5 ? Math.min(11, 4.5 + speed * 0.7) : 2.1);
+    const bob = speed > 0.5 ? Math.abs(Math.sin(u.animPhase)) * 0.065 : Math.sin(u.animPhase) * 0.025;
+    const tiltZ = speed > 0.5 ? Math.sin(u.animPhase) * 0.055 : Math.sin(u.animPhase * 0.7) * 0.015;
+    u.bodyPivot.position.y = THREE.MathUtils.lerp(u.bodyPivot.position.y, (crouch ? -0.26 : 0) + bob, Math.min(1, dt * 10));
+    u.bhaiGroup.rotation.z = THREE.MathUtils.lerp(u.bhaiGroup.rotation.z, tiltZ, Math.min(1, dt * 8));
+    u.bhaiGroup.rotation.x = THREE.MathUtils.lerp(u.bhaiGroup.rotation.x, speed > 0.5 ? -0.08 : 0, Math.min(1, dt * 8));
+    u.bhaiGroup.scale.y = THREE.MathUtils.lerp(u.bhaiGroup.scale.y, crouch ? 0.82 : 1.0, Math.min(1, dt * 12));
+  } else if (u.isRealSoldier && u.mixer && u.actions) {
     const targetAnim = dropping ? 'idle' : speed > 7.2 ? 'run' : speed > 0.5 ? 'walk' : 'idle';
     if (targetAnim !== u.activeAnim && u.actions[targetAnim]) {
       const prev = u.actions[u.activeAnim];
@@ -883,9 +1196,9 @@ export function animateCharacter(root, dt, { speed = 0, sprint = false, aim = fa
     }
   }
 
-  // Only adjust mount Y manually when using the procedural fallback body (hand-bone mount moves automatically!)
+  // Only adjust mount Y manually when using the procedural fallback or BHAI 3D card body
   if (!u.weaponAttachedToBone) {
-    u.weaponMount.position.y = crouch ? 0.94 : 1.16;
+    u.weaponMount.position.y = u.isBhai ? (crouch ? 0.94 : 1.12) : (crouch ? 0.94 : 1.16);
   }
 
   if (u.hpGroup) {
@@ -908,6 +1221,12 @@ export function triggerHitFlash(root) {
     for (const item of u.realMats) {
       item.mat.color.setHex(0xffffff);
       if (item.mat.emissive) item.mat.emissive.setHex(0x881111);
+    }
+  }
+  if (u.bhaiMats) {
+    for (const item of u.bhaiMats) {
+      item.mat.color.setHex(0xffffff);
+      if (item.mat.emissive) item.mat.emissive.setHex(0xaa2222);
     }
   }
 }
