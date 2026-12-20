@@ -2,12 +2,12 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <title>EMBER DROP: Bengaluru — Online Battle Royale</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;600;700&family=Teko:wght@500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="styles.css?v=10" />
+  <link rel="stylesheet" href="styles.css?v=11" />
   <script type="importmap">
     {
       "imports": {
@@ -300,8 +300,21 @@
 
     <div id="lobby-rotate-hint" class="lobby-rotate-hint">↔ DRAG TO ROTATE 360°</div>
     <div id="map-attribution" class="map-attribution">Imagery © Esri · Map data © OpenStreetMap · Central Bengaluru 12.976°N, 77.598°E</div>
+
+    <!-- MOBILE LANDSCAPE ROTATE PROMPT -->
+    <div id="rotate-overlay" class="rotate-overlay hidden" role="dialog" aria-modal="true" aria-label="Rotate your device to landscape">
+      <div class="rotate-card">
+        <div class="rotate-phone-icon" aria-hidden="true">
+          <div class="rotate-phone-screen"></div>
+          <div class="rotate-phone-bar"></div>
+        </div>
+        <div class="rotate-title">ROTATE YOUR DEVICE</div>
+        <p class="rotate-sub">Turn your phone sideways to play EMBER DROP in landscape mode.</p>
+        <button id="btn-rotate-fullscreen" class="btn-primary btn-sm" type="button">SWITCH TO LANDSCAPE</button>
+      </div>
+    </div>
   </div>
 
-  <script type="module" src="js/game.js?v=14"></script>
+  <script type="module" src="js/game.js?v=15"></script>
 </body>
 </html>

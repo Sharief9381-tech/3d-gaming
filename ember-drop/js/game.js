@@ -31,6 +31,8 @@ const ui = {
   lobbyCamBtn: $('btn-lobby-cam'),
   lobbyRotateHint: $('lobby-rotate-hint'),
   gameRoot: $('game-root'),
+  rotateOverlay: $('rotate-overlay'),
+  rotateBtn: $('btn-rotate-fullscreen'),
   fullMapBtn: $('btn-full-map'),
   fullMapOverlay: $('full-map-overlay'),
   fullMapCanvas: $('full-map-canvas'),
@@ -108,7 +110,7 @@ class EmberDropGame {
     this.selectedSkin = SKINS[0].id;
     this.playerName = 'STRIKER';
     const coarsePointer = window.matchMedia?.('(pointer: coarse)')?.matches;
-    this.isTouch = Boolean(coarsePointer || (('ontouchstart' in window) && window.innerWidth <= 1024));
+    this.isTouch = Boolean(coarsePointer || (('ontouchstart' in window) && Math.min(window.innerWidth, window.innerHeight) <= 900));
 
     // Renderer & Scene
     this.renderer = new THREE.WebGLRenderer({ canvas: ui.canvas, antialias: true, powerPreference: 'high-performance' });
@@ -149,6 +151,8 @@ class EmberDropGame {
     this.lobbyAvatar.rotation.y = Math.PI; // face south toward camera, framing Vidhana Soudha behind!
     this.scene.add(this.lobbyAvatar);
     ui.gameRoot?.classList.add('lobby-grab');
+    ui.gameRoot?.classList.toggle('is-touch', this.isTouch);
+    this.updateOrientationUI();
     preloadRealSoldier((msg) => {
       if (ui.humanStatus) ui.humanStatus.textContent = msg;
     });
@@ -193,6 +197,8 @@ class EmberDropGame {
     this.lastWTap = 0;
     this.isSprinting = false;
     this.camEyeY = null;
+    this.camOrbitOffset = 0; // 0 = rear/opposite side, Math.PI = front side of character
+    this.camOrbitTarget = 0;
     this.yaw = 0;
     this.pitch = -0.06;
     this.touchMoveVec = { x: 0, y: 0 };
@@ -304,10 +310,18 @@ class EmberDropGame {
   }
 
   bindEvents() {
-    window.addEventListener('resize', () => {
+    const handleResize = () => {
       this.camera.aspect = window.innerWidth / window.innerHeight;
       this.camera.updateProjectionMatrix();
       this.renderer.setSize(window.innerWidth, window.innerHeight);
+      this.updateOrientationUI();
+    };
+    window.addEventListener('resize', handleResize);
+    window.addEventListener('orientationchange', () => setTimeout(handleResize, 120));
+    screen.orientation?.addEventListener?.('change', () => setTimeout(handleResize, 120));
+    ui.rotateBtn?.addEventListener('click', () => {
+      sound.unlock();
+      this.tryLockLandscape();
     });
 
     const toggleMute = () => {
@@ -407,6 +421,7 @@ class EmberDropGame {
     ui.playSolo.addEventListener('click', () => {
       sound.unlock();
       sound.playClick();
+      if (this.isTouch) this.tryLockLandscape();
       if (this.net.isOnline) this.net.leave();
       this.playerName = (ui.nameInput.value.trim() || 'STRIKER').toUpperCase();
       this.startMatch(false);
@@ -439,6 +454,7 @@ class EmberDropGame {
       if (!this.net.isHost) return;
       sound.unlock();
       sound.playClick();
+      if (this.isTouch) this.tryLockLandscape();
       this.startMatch(true);
     });
 
@@ -660,6 +676,36 @@ class EmberDropGame {
     this.touchMoveVec = { x: dx / maxR, y: dy / maxR };
   }
 
+  updateOrientationUI() {
+    if (!ui.rotateOverlay) return;
+    const isPortrait = window.innerHeight > window.innerWidth;
+    const showRotate = this.isTouch && isPortrait;
+    ui.rotateOverlay.classList.toggle('hidden', !showRotate);
+    if (showRotate) {
+      this.firing = false;
+      this.touchMoveId = null;
+      this.touchAimId = null;
+      this.touchMoveVec = { x: 0, y: 0 };
+      if (ui.touchKnob) ui.touchKnob.style.transform = 'translate(0px, 0px)';
+    }
+  }
+
+  async tryLockLandscape() {
+    if (!this.isTouch) return;
+    try {
+      const root = ui.gameRoot || document.documentElement;
+      if (!document.fullscreenElement && root.requestFullscreen) {
+        await root.requestFullscreen().catch(() => {});
+      }
+    } catch {}
+    try {
+      if (screen.orientation?.lock) {
+        await screen.orientation.lock('landscape');
+      }
+    } catch {}
+    this.updateOrientationUI();
+  }
+
   setPaused(flag) {
     if (this.state === 'LOBBY' || this.state === 'RESULT') return;
     this.paused = flag;
@@ -862,6 +908,8 @@ class EmberDropGame {
     this.autoRun = false;
     this.isSprinting = false;
     this.camEyeY = null;
+    this.camOrbitOffset = 0;
+    this.camOrbitTarget = 0;
     this.lobbyDragging = false;
     ui.gameRoot?.classList.remove('lobby-grab', 'lobby-grabbing');
     ui.lobbyRotateHint?.classList.add('hidden');
@@ -888,6 +936,8 @@ class EmberDropGame {
     this.autoRun = false;
     this.isSprinting = false;
     this.camEyeY = null;
+    this.camOrbitOffset = 0;
+    this.camOrbitTarget = 0;
     document.exitPointerLock?.();
     ui.hud.classList.add('hidden');
     ui.pause.classList.add('hidden');
@@ -1458,6 +1508,8 @@ class EmberDropGame {
     const moveZ = rightZ * ix - fwdZ * iz;
 
     if (me.dropping) {
+      if (iz < -0.1) this.camOrbitTarget = Math.PI;
+      else if (iz > 0.1) this.camOrbitTarget = 0;
       me.pos.x += moveX * 32 * dt;
       me.pos.z += moveZ * 32 * dt;
       me.pos.y -= 20 * dt;
@@ -1513,10 +1565,23 @@ class EmberDropGame {
 
     this.world.resolveMovement(me.pos, PLAYER_RADIUS, me.crouch ? CROUCH_HEIGHT : PLAYER_HEIGHT);
 
-    // Free Fire third-person body turn: sprint smoothly into move vector, snap toward crosshair on ADS/Fire!
+    // Camera direction: moving forward shows the frontside (Math.PI), moving backward shows the opposite/back side (0)
+    const isAimingOrFiring = Boolean(this.ads || this.firing || me.muzzleTimer > 0);
+    if (isAimingOrFiring) {
+      this.camOrbitTarget = 0;
+    } else if (iz < -0.1) {
+      this.camOrbitTarget = Math.PI;
+    } else if (iz > 0.1) {
+      this.camOrbitTarget = 0;
+    }
+
+    // Free Fire third-person body turn: face movement when advancing/strafing, backpedal cleanly when moving back, snap on ADS/Fire
     const moveMag = Math.hypot(moveX, moveZ);
-    if (this.ads || this.firing || me.muzzleTimer > 0) {
+    if (isAimingOrFiring) {
       me.yaw = this.yaw;
+    } else if (iz > 0.1) {
+      const diff = Math.atan2(Math.sin(this.yaw - me.yaw), Math.cos(this.yaw - me.yaw));
+      me.yaw += diff * Math.min(1, dt * 14);
     } else if (moveMag > 0.08) {
       const moveYaw = Math.atan2(-moveX, -moveZ);
       const diff = Math.atan2(Math.sin(moveYaw - me.yaw), Math.cos(moveYaw - me.yaw));
@@ -1637,15 +1702,23 @@ class EmberDropGame {
         me.fireCd = 1 / def.fireRate;
         me.healTimer = 0;
 
-        // Third-person parallax fix: raycast from camera through crosshair first
-        this.camera.getWorldDirection(this._camDir);
-        const camOrigin = this.camera.position.clone();
-        const worldCheck = this.world.raycastColliders(camOrigin, this._camDir, def.range);
-        const actorCheck = this.raycastActors(camOrigin, this._camDir, worldCheck.dist, me.id);
-        const aimPt = actorCheck ? actorCheck.point : worldCheck.point;
-
+        // Third-person parallax fix: raycast from camera when behind shoulder, or straight down yaw/pitch while orbiting back from front-side
         const shotOrigin = new THREE.Vector3(me.pos.x, me.pos.y + (me.crouch ? 0.98 : 1.38), me.pos.z);
-        const shotDir = aimPt.clone().sub(shotOrigin).normalize();
+        let shotDir;
+        if (Math.abs(this.camOrbitOffset) > 0.35) {
+          shotDir = new THREE.Vector3(
+            -Math.sin(this.yaw) * Math.cos(this.pitch),
+            Math.sin(this.pitch),
+            -Math.cos(this.yaw) * Math.cos(this.pitch)
+          ).normalize();
+        } else {
+          this.camera.getWorldDirection(this._camDir);
+          const camOrigin = this.camera.position.clone();
+          const worldCheck = this.world.raycastColliders(camOrigin, this._camDir, def.range);
+          const actorCheck = this.raycastActors(camOrigin, this._camDir, worldCheck.dist, me.id);
+          const aimPt = actorCheck ? actorCheck.point : worldCheck.point;
+          shotDir = aimPt.clone().sub(shotOrigin).normalize();
+        }
 
         this.fireWeapon(me, shotOrigin, shotDir, active.weaponId, false);
         if (this.net.isOnline) {
@@ -1896,16 +1969,22 @@ class EmberDropGame {
     else this.camEyeY = THREE.MathUtils.lerp(this.camEyeY, rawEyeY, Math.min(1, dt * 16));
     const eyeY = this.camEyeY;
     const dist = me.dropping ? 7.8 : this.ads ? 2.2 : this.isSprinting ? 4.85 : 4.55;
-    const shoulder = me.dropping ? 0 : this.ads ? 0.55 : 0.72;
+    const isAiming = Boolean(this.ads || this.firing || me.muzzleTimer > 0);
+    const orbitTarget = isAiming ? 0 : this.camOrbitTarget;
+    const orbitSpeed = isAiming ? 16 : 9;
+    this.camOrbitOffset = THREE.MathUtils.lerp(this.camOrbitOffset, orbitTarget, Math.min(1, dt * orbitSpeed));
 
-    const rightX = Math.cos(this.yaw);
-    const rightZ = -Math.sin(this.yaw);
+    const orbitYaw = this.yaw + this.camOrbitOffset;
+    const shoulder = me.dropping ? 0 : (isAiming ? 0.55 : 0.72 * Math.max(0, Math.cos(this.camOrbitOffset)));
+
+    const rightX = Math.cos(orbitYaw);
+    const rightZ = -Math.sin(orbitYaw);
     const target = this._v1.set(me.pos.x + rightX * shoulder, eyeY, me.pos.z + rightZ * shoulder);
 
     const lookDir = this._v2.set(
-      -Math.sin(this.yaw) * Math.cos(this.pitch),
+      -Math.sin(orbitYaw) * Math.cos(this.pitch),
       Math.sin(this.pitch),
-      -Math.cos(this.yaw) * Math.cos(this.pitch)
+      -Math.cos(orbitYaw) * Math.cos(this.pitch)
     );
 
     const desiredPos = this._v3.copy(target).addScaledVector(lookDir, -dist);
