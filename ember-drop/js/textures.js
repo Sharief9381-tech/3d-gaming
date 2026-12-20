@@ -18,7 +18,8 @@ function finalizeTex(canvas, rx = 1, ry = 1, srgb = true) {
 }
 
 function addNoise(ctx, w, h, alpha = 0.08, dark = true) {
-  for (let i = 0; i < (w * h) / 14; i++) {
+  const count = Math.min(2800, Math.floor((w * h) / 110));
+  for (let i = 0; i < count; i++) {
     const x = Math.random() * w;
     const y = Math.random() * h;
     const v = dark ? Math.floor(Math.random() * 90) : 160 + Math.floor(Math.random() * 95);
@@ -87,7 +88,7 @@ export function createTextures() {
     gr.ctx.beginPath(); gr.ctx.arc(px, py, rad, 0, Math.PI * 2); gr.ctx.fill();
   }
   // Fine crisp grass blades
-  for (let i = 0; i < 9500; i++) {
+  for (let i = 0; i < 2400; i++) {
     const x = Math.random() * 512;
     const y = Math.random() * 512;
     gr.ctx.fillStyle = Math.random() > 0.48 ? 'rgba(104,142,58,0.38)' : 'rgba(36,58,22,0.36)';

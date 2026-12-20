@@ -53,9 +53,10 @@ export function getStreetTileUrl(tx, ty, zoom = TILE_ZOOM) {
   return `https://services.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/${zoom}/${ty}/${tx}`;
 }
 
-export function loadRealMapTiles(scene, halfWorld, onStatus) {
+export function loadRealMapTiles(scene, halfWorld, onStatus, isMobile = false) {
   const centerTile = latLonToTile(ORIGIN_LAT, ORIGIN_LON, TILE_ZOOM);
-  const radius = 3; // 7x7 = 49 crisp real Bengaluru tiles extending past playable horizon
+  const radius = isMobile ? 2 : 2; // 5x5 = 25 crisp real Bengaluru tiles (cuts downloads & VRAM in half!)
+  const aniso = isMobile ? 1 : 2;
 
   const satGroup = new THREE.Group();
   const streetGroup = new THREE.Group();
@@ -83,6 +84,8 @@ export function loadRealMapTiles(scene, halfWorld, onStatus) {
   let loadedSat = 0;
   let failedSat = 0;
   let loadedStreet = 0;
+  let streetStarted = false;
+  const streetEntries = [];
   const total = (radius * 2 + 1) * (radius * 2 + 1);
   const worldToMM = (wx, wz) => ({
     x: ((wx + halfWorld) / (halfWorld * 2)) * 512,
@@ -108,7 +111,7 @@ export function loadRealMapTiles(scene, halfWorld, onStatus) {
       const cx = (nw.x + se.x) * 0.5;
       const cz = (nw.z + se.z) * 0.5;
 
-      // Satellite tile (Esri World Imagery) — MeshBasicMaterial with slight warm tone keeps aerial imagery crisp & bright!
+      // Satellite tile (Esri World Imagery)
       const satGeo = new THREE.PlaneGeometry(w + 0.2, d + 0.2);
       satGeo.rotateX(-Math.PI / 2);
       const satMat = new THREE.MeshBasicMaterial({ color: 0x3b4d3e });
@@ -120,7 +123,7 @@ export function loadRealMapTiles(scene, halfWorld, onStatus) {
         getSatelliteTileUrl(tx, ty, TILE_ZOOM),
         (tex) => {
           tex.colorSpace = THREE.SRGBColorSpace;
-          tex.anisotropy = 4;
+          tex.anisotropy = aniso;
           satMat.color.setHex(0xffffff);
           satMat.map = tex;
           satMat.needsUpdate = true;
@@ -139,24 +142,31 @@ export function loadRealMapTiles(scene, halfWorld, onStatus) {
         }
       );
 
-      // Street tile (Esri World Street Map — crisp Apple-Maps-like light street map, NO API key!)
+      // Street tile placeholder — only download when the user switches to Street Map!
       const stGeo = new THREE.PlaneGeometry(w + 0.2, d + 0.2);
       stGeo.rotateX(-Math.PI / 2);
       const stMat = new THREE.MeshBasicMaterial({ color: 0xe6e2d8 });
       const stMesh = new THREE.Mesh(stGeo, stMat);
       stMesh.position.set(cx, 0.02, cz);
       streetGroup.add(stMesh);
+      streetEntries.push({ tx, ty, nw, se, stMat });
+    }
+  }
 
+  const ensureStreetTilesLoaded = () => {
+    if (streetStarted) return;
+    streetStarted = true;
+    for (const entry of streetEntries) {
       loader.load(
-        getStreetTileUrl(tx, ty, TILE_ZOOM),
+        getStreetTileUrl(entry.tx, entry.ty, TILE_ZOOM),
         (tex) => {
           tex.colorSpace = THREE.SRGBColorSpace;
-          tex.anisotropy = 4;
-          stMat.color.setHex(0xffffff);
-          stMat.map = tex;
-          stMat.needsUpdate = true;
-          const p1 = worldToMM(nw.x, nw.z);
-          const p2 = worldToMM(se.x, se.z);
+          tex.anisotropy = aniso;
+          entry.stMat.color.setHex(0xffffff);
+          entry.stMat.map = tex;
+          entry.stMat.needsUpdate = true;
+          const p1 = worldToMM(entry.nw.x, entry.nw.z);
+          const p2 = worldToMM(entry.se.x, entry.se.z);
           if (tex.image) {
             stCtx.drawImage(tex.image, p1.x, p1.y, p2.x - p1.x + 1, p2.y - p1.y + 1);
           }
@@ -169,9 +179,9 @@ export function loadRealMapTiles(scene, halfWorld, onStatus) {
         () => {}
       );
     }
-  }
+  };
 
-  return { satGroup, streetGroup, satMinimapCanvas, streetMinimapCanvas };
+  return { satGroup, streetGroup, satMinimapCanvas, streetMinimapCanvas, ensureStreetTilesLoaded };
 }
 
 export async function fetchBengaluruOSMData(halfWorld) {

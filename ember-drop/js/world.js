@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { WORLD_SIZE, HALF_WORLD, POIS } from './config.js';
-import { createTextures, createSignTexture } from './textures.js?v=10';
-import { latLonToWorld, loadRealMapTiles, fetchBengaluruOSMData } from './geo.js';
+import { createTextures, createSignTexture } from './textures.js?v=17';
+import { latLonToWorld, loadRealMapTiles, fetchBengaluruOSMData } from './geo.js?v=17';
 
 // Real Central Bengaluru sits on a flat Deccan plateau (~920m ASL) so y = 0 keeps satellite tiles & real OSM buildings perfectly flush!
 export function getTerrainHeight() {
@@ -55,9 +55,10 @@ function makeZoneTexture() {
 }
 
 export class World {
-  constructor(scene, onMapStatus) {
+  constructor(scene, onMapStatus, isMobile = false) {
     this.scene = scene;
     this.onMapStatus = onMapStatus;
+    this.isMobile = Boolean(isMobile);
     this.tex = createTextures();
     this.colliders = [];
     this.glooWalls = [];
@@ -72,13 +73,16 @@ export class World {
     this.zoneTex = null;
     this.detailGround = null;
     this.landmarkPins = [];
+    this.lastPinCompact = null;
+    this.signMatCache = new Map();
     this.nextGlooId = 1;
     this.mapLayer = 'satellite';
     this.osmLoaded = false;
+    this._dummy = new THREE.Object3D();
 
     this.buildSkyAndLights();
     this.buildBaseGround();
-    this.mapTiles = loadRealMapTiles(this.scene, HALF_WORLD, (s) => this.onMapStatus?.(s));
+    this.mapTiles = loadRealMapTiles(this.scene, HALF_WORLD, (s) => this.onMapStatus?.(s), this.isMobile);
     this.roadSegments = [];
     this.cityBlocks = [];
     this.buildCubbonParkGround();
@@ -93,13 +97,39 @@ export class World {
     this.buildDropPlane();
     this.onMapStatus?.(`BLR CITY · ${this.cityBlocks.length} BLDG · ${this.roadSegments.length} RDS`);
 
-    // Optionally enrich with extra live OpenStreetMap 3D buildings if Overpass responds
-    this.loadRealOSMBuildings();
+    // Optionally enrich with extra live OpenStreetMap 3D buildings on desktop (time-sliced so zero freeze!)
+    if (!this.isMobile) {
+      setTimeout(() => this.loadRealOSMBuildings(), 1800);
+    }
+  }
+
+  _buildInstanced(geo, mat, matrices, { castShadow = false, receiveShadow = false } = {}) {
+    if (!matrices || matrices.length === 0) return null;
+    const inst = new THREE.InstancedMesh(geo, mat, matrices.length);
+    for (let i = 0; i < matrices.length; i++) {
+      inst.setMatrixAt(i, matrices[i]);
+    }
+    inst.instanceMatrix.needsUpdate = true;
+    inst.castShadow = castShadow && !this.isMobile;
+    inst.receiveShadow = receiveShadow;
+    inst.frustumCulled = false;
+    this.scene.add(inst);
+    return inst;
+  }
+
+  _pushMatrix(list, x, y, z, sx = 1, sy = 1, sz = 1, rx = 0, ry = 0, rz = 0) {
+    const d = this._dummy;
+    d.position.set(x, y, z);
+    d.rotation.set(rx, ry, rz, 'YXZ');
+    d.scale.set(sx, sy, sz);
+    d.updateMatrix();
+    list.push(d.matrix.clone());
   }
 
   setMapLayer(layer) {
     this.mapLayer = layer === 'street' ? 'street' : 'satellite';
     if (this.mapTiles) {
+      if (this.mapLayer === 'street') this.mapTiles.ensureStreetTilesLoaded?.();
       this.mapTiles.satGroup.visible = this.mapLayer === 'satellite';
       this.mapTiles.streetGroup.visible = this.mapLayer === 'street';
     }
@@ -111,26 +141,28 @@ export class World {
 
     // Oversized smooth sky dome (well inside camera.far = 2400 so zero clipping polygons!)
     const skyDome = new THREE.Mesh(
-      new THREE.SphereGeometry(1250, 48, 24),
+      new THREE.SphereGeometry(1250, 24, 14),
       new THREE.MeshBasicMaterial({ map: this.tex.skyTex, side: THREE.BackSide, fog: false, depthWrite: false })
     );
     this.scene.add(skyDome);
 
-    const hemi = new THREE.HemisphereLight(0xe6f2ff, 0x6c6658, 1.15);
+    const hemi = new THREE.HemisphereLight(0xe6f2ff, 0x6c6658, this.isMobile ? 1.35 : 1.15);
     this.scene.add(hemi);
 
     const sun = new THREE.DirectionalLight(0xfff1d6, 2.05);
     sun.position.set(190, 240, 150);
-    sun.castShadow = true;
-    sun.shadow.mapSize.set(2048, 2048);
-    sun.shadow.camera.near = 20;
-    sun.shadow.camera.far = 850;
-    const sc = 360;
-    sun.shadow.camera.left = -sc;
-    sun.shadow.camera.right = sc;
-    sun.shadow.camera.top = sc;
-    sun.shadow.camera.bottom = -sc;
-    sun.shadow.bias = -0.00045;
+    sun.castShadow = !this.isMobile;
+    if (!this.isMobile) {
+      sun.shadow.mapSize.set(1024, 1024);
+      sun.shadow.camera.near = 40;
+      sun.shadow.camera.far = 720;
+      const sc = 240;
+      sun.shadow.camera.left = -sc;
+      sun.shadow.camera.right = sc;
+      sun.shadow.camera.top = sc;
+      sun.shadow.camera.bottom = -sc;
+      sun.shadow.bias = -0.0005;
+    }
     this.scene.add(sun);
 
     // Soft realistic cumulus cloud sprites instead of flat oval spheres!
@@ -142,7 +174,8 @@ export class World {
       depthWrite: false,
     });
     const rand = makeSeededRandom(55);
-    for (let i = 0; i < 28; i++) {
+    const cloudCount = this.isMobile ? 10 : 16;
+    for (let i = 0; i < cloudCount; i++) {
       const ang = rand() * Math.PI * 2;
       const dist = 240 + rand() * 540;
       const sp = new THREE.Sprite(cloudMat);
@@ -214,7 +247,7 @@ export class World {
     if (opts.scaleUV) this.scaleBoxUVs(geo, w, h, d, opts.tileSize || 11.5);
     const mesh = new THREE.Mesh(geo, mat);
     mesh.position.set(x, y + h / 2, z);
-    mesh.castShadow = opts.castShadow !== false;
+    mesh.castShadow = !this.isMobile && opts.castShadow !== false;
     mesh.receiveShadow = true;
     if (opts.rotY) mesh.rotation.y = opts.rotY;
     this.scene.add(mesh);
@@ -231,10 +264,17 @@ export class World {
   }
 
   addSignBoard(x, y, z, w, h, rotY, title, subtitle = '', bg = '#132a4a', accent = '#ffbf3f') {
-    const tex = createSignTexture(title, subtitle, bg, '#ffffff', accent);
-    const mat = new THREE.MeshBasicMaterial({ map: tex, side: THREE.DoubleSide });
-    const mesh = new THREE.Mesh(new THREE.PlaneGeometry(w, h), mat);
+    const key = `${title}|${subtitle}|${bg}|${accent}`;
+    let mat = this.signMatCache.get(key);
+    if (!mat) {
+      const tex = createSignTexture(title, subtitle, bg, '#ffffff', accent);
+      mat = new THREE.MeshBasicMaterial({ map: tex, side: THREE.DoubleSide });
+      this.signMatCache.set(key, mat);
+    }
+    if (!this.sharedSignGeo) this.sharedSignGeo = new THREE.PlaneGeometry(1, 1);
+    const mesh = new THREE.Mesh(this.sharedSignGeo, mat);
     mesh.position.set(x, y, z);
+    mesh.scale.set(w, h, 1);
     mesh.rotation.y = rotY;
     this.scene.add(mesh);
   }
@@ -318,6 +358,10 @@ export class World {
     const lineMat = new THREE.MeshBasicMaterial({ color: 0xf4efe1 });
     const curbMat = new THREE.MeshStandardMaterial({ color: 0xd9a738, roughness: 0.85 });
 
+    const lineMatrices = [];
+    const curbMatrices = [];
+    const unitPlaneGeo = new THREE.PlaneGeometry(1, 1);
+
     for (const [lat1, lon1, lat2, lon2, w, major] of roadDefs) {
       const a = latLonToWorld(lat1, lon1);
       const b = latLonToWorld(lat2, lon2);
@@ -349,47 +393,33 @@ export class World {
       seg.receiveShadow = true;
       this.scene.add(seg);
 
-      // Dashed white center markings
+      // Batched dashed white center markings & yellow median curb strips
       if (major) {
         const dashCount = Math.floor(len / 9);
         for (let i = 0; i < dashCount; i++) {
           const t = (i + 0.5) / dashCount;
-          const dash = new THREE.Mesh(new THREE.PlaneGeometry(0.24, 3.6), lineMat);
-          dash.rotation.order = 'YXZ';
-          dash.rotation.x = -Math.PI / 2;
-          dash.rotation.y = ang;
-          dash.position.set(a.x + dx * t, 0.082, a.z + dz * t);
-          this.scene.add(dash);
+          this._pushMatrix(lineMatrices, a.x + dx * t, 0.082, a.z + dz * t, 0.24, 3.6, 1, -Math.PI / 2, ang, 0);
         }
-        // Subtle yellow median curb strips at intersections
-        const edgeL = new THREE.Mesh(new THREE.PlaneGeometry(0.18, len), curbMat);
-        edgeL.rotation.order = 'YXZ';
-        edgeL.rotation.x = -Math.PI / 2;
-        edgeL.rotation.y = ang;
         const nx = Math.cos(ang) * (w * 0.5 + 0.05);
         const nz = -Math.sin(ang) * (w * 0.5 + 0.05);
-        edgeL.position.set(cx + nx, 0.078, cz + nz);
-        const edgeR = edgeL.clone();
-        edgeR.position.set(cx - nx, 0.078, cz - nz);
-        this.scene.add(edgeL, edgeR);
+        this._pushMatrix(curbMatrices, cx + nx, 0.078, cz + nz, 0.18, len, 1, -Math.PI / 2, ang, 0);
+        this._pushMatrix(curbMatrices, cx - nx, 0.078, cz - nz, 0.18, len, 1, -Math.PI / 2, ang, 0);
       }
 
-      // Zebra crossing near each endpoint
+      // Batched zebra crossings near each endpoint
       for (const endT of [0.06, 0.94]) {
         const zx = a.x + dx * endT;
         const zz = a.z + dz * endT;
         const strips = Math.max(4, Math.floor(w / 1.5));
         for (let s = 0; s < strips; s++) {
           const off = (s - (strips - 1) * 0.5) * 1.3;
-          const zMesh = new THREE.Mesh(new THREE.PlaneGeometry(0.62, 2.4), lineMat);
-          zMesh.rotation.order = 'YXZ';
-          zMesh.rotation.x = -Math.PI / 2;
-          zMesh.rotation.y = ang;
-          zMesh.position.set(zx + Math.cos(ang) * off, 0.084, zz - Math.sin(ang) * off);
-          this.scene.add(zMesh);
+          this._pushMatrix(lineMatrices, zx + Math.cos(ang) * off, 0.084, zz - Math.sin(ang) * off, 0.62, 2.4, 1, -Math.PI / 2, ang, 0);
         }
       }
     }
+
+    this._buildInstanced(unitPlaneGeo, lineMat, lineMatrices);
+    this._buildInstanced(unitPlaneGeo, curbMat, curbMatrices);
   }
 
   // Dense, realistic Central Bengaluru buildings lining EVERY street — ZERO waiting on Overpass!
@@ -452,34 +482,40 @@ export class World {
       return true;
     };
 
+    const plinthMatrices = [];
+    const skirtMatrices = [];
+    const ledgeMatrices = [];
+    const parapetMatrices = [];
+    const tankMatrices = [];
+    const unitBoxGeo = new THREE.BoxGeometry(1, 1, 1);
+
     const placeBuilding = (x, z, w, h, d, isCommercial = false) => {
       const mat = (h > 21) ? matGlass : facadeMats[Math.floor(rand() * facadeMats.length)];
-      // Grounded concrete sidewalk plinth connecting building cleanly to the earth!
-      this.addSolidBox(x, 0, z, w + 3.0, 0.18, d + 3.0, matPlinth, { noCollide: true, castShadow: false });
-      // Dark granite base foundation skirting
-      this.addSolidBox(x, 0.16, z, w + 0.18, 1.15, d + 0.18, matSkirt, { noCollide: true, castShadow: false });
+      // Batched concrete sidewalk plinth + granite skirting
+      this._pushMatrix(plinthMatrices, x, 0.09, z, w + 3.0, 0.18, d + 3.0);
+      this._pushMatrix(skirtMatrices, x, 0.735, z, w + 0.18, 1.15, d + 0.18);
       // Main building body with meter-scaled UVs (no stretched windows!)
       this.addSolidBox(x, 0, z, w, h, d, mat, { scaleUV: true, tileSize: mat === matGlass ? 10 : 12 });
-      // Real 3D horizontal floor slab ledges / cornices for architectural depth!
+      // Batched 3D horizontal floor slab ledges / cornices
       for (let fy = 4.6; fy < h - 1.2; fy += 4.6) {
-        this.addSolidBox(x, fy, z, w + 0.36, 0.24, d + 0.36, matLedge, { noCollide: true, castShadow: false });
+        this._pushMatrix(ledgeMatrices, x, fy + 0.12, z, w + 0.36, 0.24, d + 0.36);
       }
-      // Rooftop parapet trim + realistic water tank / HVAC box
-      const rMat = matRoofs[Math.floor(rand() * matRoofs.length)];
-      this.addSolidBox(x, h, z, w + 0.55, 0.58, d + 0.55, rMat, { noCollide: true, castShadow: false });
-      if (rand() > 0.32) {
+      // Batched rooftop parapet trim + water tank
+      this._pushMatrix(parapetMatrices, x, h + 0.29, z, w + 0.55, 0.58, d + 0.55);
+      if (rand() > 0.35) {
         const tw = 2.4 + rand() * 3.0;
+        const th = 1.8 + rand() * 1.6;
         const td = 2.4 + rand() * 3.0;
-        this.addSolidBox(x + (rand() - 0.5) * w * 0.35, h + 0.58, z + (rand() - 0.5) * d * 0.35, tw, 1.8 + rand() * 1.6, td, matTank, { noCollide: true, castShadow: false });
+        this._pushMatrix(tankMatrices, x + (rand() - 0.5) * w * 0.35, h + 0.58 + th * 0.5, z + (rand() - 0.5) * d * 0.35, tw, th, td);
       }
       // Ground-floor projecting shop awning + sign board on commercial streets
       if (isCommercial && rand() > 0.28) {
         const awMat = matAwnings[Math.floor(rand() * matAwnings.length)];
         const side = Math.floor(rand() * 4);
-        if (side === 0) this.addSolidBox(x, 3.0, z + d * 0.5 + 0.8, w * 0.72, 0.22, 1.6, awMat, { noCollide: true, castShadow: true });
-        else if (side === 1) this.addSolidBox(x, 3.0, z - d * 0.5 - 0.8, w * 0.72, 0.22, 1.6, awMat, { noCollide: true, castShadow: true });
-        else if (side === 2) this.addSolidBox(x + w * 0.5 + 0.8, 3.0, z, 1.6, 0.22, d * 0.72, awMat, { noCollide: true, castShadow: true });
-        else this.addSolidBox(x - w * 0.5 - 0.8, 3.0, z, 1.6, 0.22, d * 0.72, awMat, { noCollide: true, castShadow: true });
+        if (side === 0) this.addSolidBox(x, 3.0, z + d * 0.5 + 0.8, w * 0.72, 0.22, 1.6, awMat, { noCollide: true, castShadow: false });
+        else if (side === 1) this.addSolidBox(x, 3.0, z - d * 0.5 - 0.8, w * 0.72, 0.22, 1.6, awMat, { noCollide: true, castShadow: false });
+        else if (side === 2) this.addSolidBox(x + w * 0.5 + 0.8, 3.0, z, 1.6, 0.22, d * 0.72, awMat, { noCollide: true, castShadow: false });
+        else this.addSolidBox(x - w * 0.5 - 0.8, 3.0, z, 1.6, 0.22, d * 0.72, awMat, { noCollide: true, castShadow: false });
 
         if (rand() > 0.35) {
           const [t, st, bg, ac] = shopSigns[Math.floor(rand() * shopSigns.length)];
@@ -518,8 +554,9 @@ export class World {
     }
 
     // 2. Fill remaining Central Bengaluru urban grid blocks with apartments & corporate towers
-    for (let gx = -335; gx <= 335; gx += 34) {
-      for (let gz = -335; gz <= 335; gz += 34) {
+    const gridStep = this.isMobile ? 46 : 36;
+    for (let gx = -335; gx <= 335; gx += gridStep) {
+      for (let gz = -335; gz <= 335; gz += gridStep) {
         const bx = gx + (rand() - 0.5) * 10;
         const bz = gz + (rand() - 0.5) * 10;
         const w = 12 + rand() * 12;
@@ -530,6 +567,12 @@ export class World {
         placeBuilding(bx, bz, w, h, d, distCenter < 220 && rand() > 0.55);
       }
     }
+
+    this._buildInstanced(unitBoxGeo, matPlinth, plinthMatrices, { receiveShadow: true });
+    this._buildInstanced(unitBoxGeo, matSkirt, skirtMatrices, { receiveShadow: true });
+    this._buildInstanced(unitBoxGeo, matLedge, ledgeMatrices);
+    this._buildInstanced(unitBoxGeo, matRoofs[0], parapetMatrices);
+    this._buildInstanced(unitBoxGeo, matTank, tankMatrices);
   }
 
   // Street lamps, bus stops & concrete tactical barriers along Bengaluru avenues!
@@ -539,8 +582,12 @@ export class World {
     const barrierMat = new THREE.MeshStandardMaterial({ color: 0xbcb8ae, roughness: 0.9 });
     const stripeMat = new THREE.MeshStandardMaterial({ color: 0xd97706, roughness: 0.65 });
 
+    const poleMatrices = [];
+    const armMatrices = [];
+    const bulbMatrices = [];
+
     for (const seg of this.roadSegments) {
-      const count = Math.max(2, Math.floor(seg.len / 28));
+      const count = Math.max(2, Math.floor(seg.len / 32));
       const nx = Math.cos(seg.ang);
       const nz = -Math.sin(seg.ang);
       for (let i = 0; i < count; i++) {
@@ -548,15 +595,9 @@ export class World {
         const side = i % 2 === 0 ? 1 : -1;
         const px = seg.ax + (seg.bx - seg.ax) * t + nx * side * (seg.w * 0.5 - 0.4);
         const pz = seg.az + (seg.bz - seg.az) * t + nz * side * (seg.w * 0.5 - 0.4);
-        const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.14, 6.2, 6), poleMat);
-        pole.position.set(px, 3.1, pz);
-        const arm = new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.12, 0.12), poleMat);
-        arm.position.set(px - nx * side * 0.65, 6.1, pz - nz * side * 0.65);
-        arm.rotation.y = seg.ang;
-        const bulb = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.12, 0.24), bulbMat);
-        bulb.position.set(px - nx * side * 1.15, 5.98, pz - nz * side * 1.15);
-        bulb.rotation.y = seg.ang;
-        this.scene.add(pole, arm, bulb);
+        this._pushMatrix(poleMatrices, px, 3.1, pz);
+        this._pushMatrix(armMatrices, px - nx * side * 0.65, 6.1, pz - nz * side * 0.65, 1, 1, 1, 0, seg.ang, 0);
+        this._pushMatrix(bulbMatrices, px - nx * side * 1.15, 5.98, pz - nz * side * 1.15, 1, 1, 1, 0, seg.ang, 0);
 
         // Tactical concrete jersey barrier cover near major junctions
         if (seg.major && i % 3 === 1) {
@@ -567,23 +608,51 @@ export class World {
         }
       }
     }
+
+    this._buildInstanced(new THREE.CylinderGeometry(0.09, 0.14, 6.2, 6), poleMat, poleMatrices);
+    this._buildInstanced(new THREE.BoxGeometry(1.4, 0.12, 0.12), poleMat, armMatrices);
+    this._buildInstanced(new THREE.BoxGeometry(0.42, 0.12, 0.24), bulbMat, bulbMatrices);
+  }
+
+  _getVehicleShared() {
+    if (!this._vehShared) {
+      const wGeo = new THREE.CylinderGeometry(1, 1, 1, 8);
+      wGeo.rotateZ(Math.PI / 2);
+      this._vehShared = {
+        glass: new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.1, metalness: 0.88 }),
+        dark: new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.85 }),
+        boxGeo: new THREE.BoxGeometry(1, 1, 1),
+        wheelGeo: wGeo,
+        paintCache: new Map(),
+      };
+    }
+    return this._vehShared;
+  }
+
+  _getPaintMat(hex, roughness = 0.3, metalness = 0.5) {
+    const sh = this._getVehicleShared();
+    const key = `${hex}|${roughness}|${metalness}`;
+    let m = sh.paintCache.get(key);
+    if (!m) {
+      m = new THREE.MeshStandardMaterial({ color: hex, roughness, metalness });
+      sh.paintCache.set(key, m);
+    }
+    return m;
   }
 
   addSedan(x, z, rotY = 0, bodyHex = 0xdbe4ee) {
+    const sh = this._getVehicleShared();
+    const paint = this._getPaintMat(bodyHex, 0.28, 0.58);
     const g = new THREE.Group();
-    const paint = new THREE.MeshStandardMaterial({ color: bodyHex, roughness: 0.28, metalness: 0.58 });
-    const glass = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.08, metalness: 0.92 });
-    const dark = new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.85 });
-    const body = new THREE.Mesh(new THREE.BoxGeometry(1.9, 0.72, 4.3), paint);
-    body.position.y = 0.64; body.castShadow = true;
-    const cabin = new THREE.Mesh(new THREE.BoxGeometry(1.66, 0.58, 2.2), paint);
-    cabin.position.set(0, 1.24, 0.12); cabin.castShadow = true;
-    const wind = new THREE.Mesh(new THREE.BoxGeometry(1.7, 0.44, 1.9), glass);
-    wind.position.set(0, 1.22, 0.12);
-    const wGeo = new THREE.CylinderGeometry(0.32, 0.32, 0.22, 10);
-    wGeo.rotateZ(Math.PI / 2);
+    const body = new THREE.Mesh(sh.boxGeo, paint);
+    body.scale.set(1.9, 0.72, 4.3); body.position.y = 0.64; body.castShadow = !this.isMobile;
+    const cabin = new THREE.Mesh(sh.boxGeo, paint);
+    cabin.scale.set(1.66, 0.58, 2.2); cabin.position.set(0, 1.24, 0.12);
+    const wind = new THREE.Mesh(sh.boxGeo, sh.glass);
+    wind.scale.set(1.7, 0.44, 1.9); wind.position.set(0, 1.22, 0.12);
     for (const [wx, wz] of [[-0.92, -1.35], [0.92, -1.35], [-0.92, 1.35], [0.92, 1.35]]) {
-      const w = new THREE.Mesh(wGeo, dark);
+      const w = new THREE.Mesh(sh.wheelGeo, sh.dark);
+      w.scale.set(0.22, 0.32, 0.32);
       w.position.set(wx, 0.32, wz);
       g.add(w);
     }
@@ -858,7 +927,7 @@ export class World {
     this.lootSpawns.push({ x: mx - 12, z: mz + 8 }, { x: mx + 12, z: mz + 8 }, { x: mx - 50, z: mz + 9 });
   }
 
-  // Real OpenStreetMap 3D Building Extruder + Real 3D Asphalt Roads!
+  // Real OpenStreetMap 3D Building Extruder + Real 3D Asphalt Roads (chunked & capped so ZERO freeze!)
   async loadRealOSMBuildings() {
     this.onMapStatus?.(`BLR CITY · ${this.cityBlocks.length} BLDG · ${this.roadSegments.length} RDS`);
     const { buildings: elements, roads: roadWays } = await fetchBengaluruOSMData(HALF_WORLD);
@@ -867,55 +936,6 @@ export class World {
       return;
     }
 
-    // 1. Render real curved 3D asphalt roads with bump maps & white lane markings
-    const roadMat = new THREE.MeshStandardMaterial({
-      map: this.tex.asphalt,
-      bumpMap: this.tex.asphaltBump,
-      bumpScale: 0.04,
-      roughness: 0.88,
-      metalness: 0.04,
-    });
-    const lineMat = new THREE.MeshBasicMaterial({ color: 0xf4efe1 });
-    let roadCount = 0;
-    for (const rw of roadWays.slice(0, 260)) {
-      const geom = rw.geometry;
-      if (!geom || geom.length < 2) continue;
-      const hwType = rw.tags?.highway || 'residential';
-      const width = hwType === 'primary' || hwType === 'trunk' || hwType === 'motorway' ? 6.2
-        : hwType === 'secondary' ? 5.0
-        : hwType === 'tertiary' ? 4.2 : 3.2;
-      const major = width >= 5.0;
-
-      for (let i = 0; i < geom.length - 1; i++) {
-        const a = latLonToWorld(geom[i].lat, geom[i].lon);
-        const b = latLonToWorld(geom[i + 1].lat, geom[i + 1].lon);
-        if (Math.abs(a.x) > HALF_WORLD && Math.abs(b.x) > HALF_WORLD) continue;
-        const dx = b.x - a.x;
-        const dz = b.z - a.z;
-        const segLen = Math.hypot(dx, dz);
-        if (segLen < 0.8) continue;
-        const ang = Math.atan2(dx, dz);
-        const seg = new THREE.Mesh(new THREE.PlaneGeometry(width, segLen + 0.6), roadMat);
-        seg.rotation.order = 'YXZ';
-        seg.rotation.x = -Math.PI / 2;
-        seg.rotation.y = ang;
-        seg.position.set((a.x + b.x) * 0.5, 0.06, (a.z + b.z) * 0.5);
-        seg.receiveShadow = true;
-        this.scene.add(seg);
-
-        if (major && segLen > 4) {
-          const line = new THREE.Mesh(new THREE.PlaneGeometry(0.18, segLen * 0.55), lineMat);
-          line.rotation.order = 'YXZ';
-          line.rotation.x = -Math.PI / 2;
-          line.rotation.y = ang;
-          line.position.set((a.x + b.x) * 0.5, 0.075, (a.z + b.z) * 0.5);
-          this.scene.add(line);
-        }
-      }
-      roadCount++;
-    }
-
-    // 2. Render extra real extruded 3D buildings that don't overlap our guaranteed city blocks!
     const matGlass = new THREE.MeshStandardMaterial({ map: this.tex.glassTower, roughness: 0.16, metalness: 0.78 });
     const matCream = new THREE.MeshStandardMaterial({ map: this.tex.facadeCream, bumpMap: this.tex.facadeBump, bumpScale: 0.08, roughness: 0.82 });
     const matTerra = new THREE.MeshStandardMaterial({ map: this.tex.facadeTerracotta, bumpMap: this.tex.facadeBump, bumpScale: 0.08, roughness: 0.84 });
@@ -929,12 +949,12 @@ export class World {
     ];
 
     let count = 0;
+    let slice = 0;
     for (const el of elements) {
-      if (count >= 260) break;
+      if (count >= 48) break;
       const geom = el.geometry;
       if (!geom || geom.length < 3) continue;
 
-      // Compute centroid & skip buildings overlapping our hand-crafted hero monuments or guaranteed blocks
       let cx = 0;
       let cz = 0;
       const pts = geom.map((pt) => {
@@ -954,9 +974,8 @@ export class World {
       const tags = el.tags || {};
       const levels = parseFloat(tags['building:levels']) || 0;
       const rawH = parseFloat(tags.height) || (levels > 0 ? levels * 3.4 : (3.8 + (count % 5) * 1.4));
-      const h = Math.max(3.5, Math.min(34, rawH * 0.65)); // Realistic playable scale
+      const h = Math.max(3.5, Math.min(34, rawH * 0.65));
 
-      // Extrude real building footprint shape directly onto its satellite roof!
       const shape = new THREE.Shape();
       let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
       pts.forEach((p, idx) => {
@@ -975,11 +994,10 @@ export class World {
 
       const wallMat = h > 15 ? matGlass : (count % 3 === 0 ? matTerra : matCream);
       const mesh = new THREE.Mesh(extrudeGeo, [matRoof, wallMat]);
-      mesh.castShadow = h < 22;
+      mesh.castShadow = false;
       mesh.receiveShadow = true;
       this.scene.add(mesh);
 
-      // Register compact AABB collider so real Bengaluru buildings provide real cover!
       this.colliders.push({
         minX: cx - wSpan * 0.42, maxX: cx + wSpan * 0.42,
         minZ: cz - dSpan * 0.42, maxZ: cz + dSpan * 0.42,
@@ -989,132 +1007,133 @@ export class World {
 
       this.buildingFootprints.push({ x: cx, z: cz, w: wSpan, d: dSpan });
       count++;
+      slice++;
+      if (slice >= 4) {
+        slice = 0;
+        await new Promise((r) => requestAnimationFrame(r));
+      }
     }
 
     this.osmLoaded = true;
-    this.onMapStatus?.(`REAL BLR · ${this.cityBlocks.length + count} BLDG · ${this.roadSegments.length + roadCount} RDS`);
+    this.onMapStatus?.(`REAL BLR · ${this.cityBlocks.length + count} BLDG · ${this.roadSegments.length} RDS`);
   }
 
-  // Organic multi-branch botanical tree with bark texture & alpha-cutout leafy clusters!
-  addTree(x, z, isPink = false) {
-    if (!this.sharedBarkMat) {
-      this.sharedBarkMat = new THREE.MeshStandardMaterial({ map: this.tex.bark, roughness: 0.94 });
-      this.sharedLeafGreenMat = new THREE.MeshStandardMaterial({
-        map: this.tex.leafGreen, alphaTest: 0.42, side: THREE.DoubleSide, roughness: 0.85,
-      });
-      this.sharedLeafPinkMat = new THREE.MeshStandardMaterial({
-        map: this.tex.leafPink, alphaTest: 0.42, side: THREE.DoubleSide, roughness: 0.85,
-      });
-      this.sharedTrunkGeo = new THREE.CylinderGeometry(0.2, 0.42, 4.4, 8);
-      this.sharedBranchGeo = new THREE.CylinderGeometry(0.08, 0.16, 2.4, 6);
-      this.sharedCardGeo = new THREE.PlaneGeometry(4.8, 4.2);
-      this.sharedTopCardGeo = new THREE.PlaneGeometry(5.6, 5.6);
-    }
-
-    const g = new THREE.Group();
-    const trunk = new THREE.Mesh(this.sharedTrunkGeo, this.sharedBarkMat);
-    trunk.position.y = 2.2;
-    trunk.castShadow = true;
-    g.add(trunk);
-
-    const leafMat = isPink ? this.sharedLeafPinkMat : this.sharedLeafGreenMat;
-
-    // 3 splayed wooden branches + layered botanical leaf cards forming a realistic rounded canopy
-    const branchAngles = [0, (Math.PI * 2) / 3, (Math.PI * 4) / 3];
-    branchAngles.forEach((ang, i) => {
-      const br = new THREE.Mesh(this.sharedBranchGeo, this.sharedBarkMat);
-      br.position.set(Math.cos(ang) * 0.7, 3.8 + i * 0.15, Math.sin(ang) * 0.7);
-      br.rotation.z = -Math.cos(ang) * 0.55;
-      br.rotation.x = Math.sin(ang) * 0.55;
-      g.add(br);
-
-      const card1 = new THREE.Mesh(this.sharedCardGeo, leafMat);
-      card1.position.set(Math.cos(ang) * 1.4, 5.1 + (i % 2) * 0.4, Math.sin(ang) * 1.4);
-      card1.rotation.y = ang + 0.3;
-      card1.castShadow = true;
-      const card2 = card1.clone();
-      card2.rotation.y = ang + Math.PI / 2;
-      g.add(card1, card2);
-    });
-
-    // Top canopy crown card for aerial/flyover realism
-    const topCard = new THREE.Mesh(this.sharedTopCardGeo, leafMat);
-    topCard.rotation.x = -Math.PI / 2;
-    topCard.position.y = 6.2;
-    g.add(topCard);
-
-    // Grounded low shrubs/bushes around the trunk base so trees sit organically in soil!
-    if (!this.sharedShrubGeo) this.sharedShrubGeo = new THREE.PlaneGeometry(1.9, 1.3);
-    for (let s = 0; s < 2; s++) {
-      const sh = new THREE.Mesh(this.sharedShrubGeo, this.sharedLeafGreenMat);
-      sh.position.set(Math.cos(s * 2.1) * 0.6, 0.55, Math.sin(s * 2.1) * 0.6);
-      sh.rotation.y = s * 1.45;
-      g.add(sh);
-    }
-
-    g.position.set(x, 0, z);
-    const treeScale = 0.92 + ((Math.abs(Math.sin(x * 12.9898 + z * 78.233)) * 43758.5453) % 1) * 0.72;
-    g.scale.setScalar(treeScale);
-    g.rotation.y = (x * 0.7 + z * 1.1) % (Math.PI * 2);
-    this.scene.add(g);
-
-    this.colliders.push({
-      minX: x - 0.42, maxX: x + 0.42, minZ: z - 0.42, maxZ: z + 0.42,
-      minY: 0, maxY: 4.2, kind: 'tree', destructible: false,
-    });
-  }
-
+  // Instanced botanical trees: 6 draw calls TOTAL instead of ~2,600!
   buildCubbonParkTrees() {
     const cp = this.poiById('cubbon');
     const rand = makeSeededRandom(1297);
-    // Dense lush canopy across Cubbon Park (mostly rich green rain trees + scattered pink Tabebuia!)
-    for (let i = 0; i < 125; i++) {
+
+    const trunkMats = [];
+    const branchMats = [];
+    const greenCardMats = [];
+    const pinkCardMats = [];
+    const greenTopMats = [];
+    const pinkTopMats = [];
+    const shrubMats = [];
+
+    const treePositions = [];
+    const cubbonCount = this.isMobile ? 42 : 68;
+    for (let i = 0; i < cubbonCount; i++) {
       const a = rand() * Math.PI * 2;
       const r = 6 + Math.sqrt(rand()) * 90;
       const tx = cp.x - 10 + Math.cos(a) * r;
       const tz = cp.z + 8 + Math.sin(a) * r;
       if (POIS.some((p) => p.id !== 'cubbon' && Math.hypot(tx - p.x, tz - p.z) < 28)) continue;
       if (this.distToRoad(tx, tz) < 3.6) continue;
-      this.addTree(tx, tz, rand() > 0.76);
+      treePositions.push({ tx, tz, isPink: rand() > 0.76 });
     }
 
-    // Bengaluru "Garden City" avenue trees lining MG Road, Brigade Rd, Kasturba Rd & Residency Rd!
+    // Bengaluru "Garden City" avenue trees lining roads
     const vs = this.poiById('vidhana');
+    const aveStep = this.isMobile ? 36 : 28;
     for (const seg of this.roadSegments) {
-      const steps = Math.max(2, Math.floor(seg.len / 24));
+      const steps = Math.max(2, Math.floor(seg.len / aveStep));
       const nx = Math.cos(seg.ang);
       const nz = -Math.sin(seg.ang);
       for (let i = 0; i <= steps; i++) {
         const t = (i + 0.35) / (steps + 1);
         for (const side of [-1, 1]) {
-          if (rand() > 0.58) continue;
+          if (rand() > 0.54) continue;
           const tx = seg.ax + (seg.bx - seg.ax) * t + nx * side * (seg.w * 0.5 + 1.0);
           const tz = seg.az + (seg.bz - seg.az) * t + nz * side * (seg.w * 0.5 + 1.0);
           if (vs && Math.hypot(tx - vs.x, tz - (vs.z + 18)) < 34) continue;
           if (this.cityBlocks.some((b) => Math.abs(tx - b.x) < b.w * 0.5 + 1.5 && Math.abs(tz - b.z) < b.d * 0.5 + 1.5)) continue;
-          this.addTree(tx, tz, rand() > 0.72);
+          treePositions.push({ tx, tz, isPink: rand() > 0.72 });
         }
       }
     }
+
+    const qTree = new THREE.Quaternion();
+    const yAxis = new THREE.Vector3(0, 1, 0);
+    const localM = new THREE.Matrix4();
+    const parentM = new THREE.Matrix4();
+    const d = this._dummy;
+
+    const pushLocal = (arr, x, y, z, rx = 0, ry = 0, rz = 0) => {
+      d.position.set(x, y, z);
+      d.rotation.set(rx, ry, rz, 'YXZ');
+      d.scale.set(1, 1, 1);
+      d.updateMatrix();
+      localM.multiplyMatrices(parentM, d.matrix);
+      arr.push(localM.clone());
+    };
+
+    const branchAngles = [0, (Math.PI * 2) / 3, (Math.PI * 4) / 3];
+    for (const { tx, tz, isPink } of treePositions) {
+      const s = 0.92 + ((Math.abs(Math.sin(tx * 12.9898 + tz * 78.233)) * 43758.5453) % 1) * 0.72;
+      const rotY = (tx * 0.7 + tz * 1.1) % (Math.PI * 2);
+      qTree.setFromAxisAngle(yAxis, rotY);
+      parentM.compose(new THREE.Vector3(tx, 0, tz), qTree, new THREE.Vector3(s, s, s));
+
+      pushLocal(trunkMats, 0, 2.2, 0);
+      const cardArr = isPink ? pinkCardMats : greenCardMats;
+      const topArr = isPink ? pinkTopMats : greenTopMats;
+
+      for (let i = 0; i < 3; i++) {
+        const ang = branchAngles[i];
+        pushLocal(branchMats, Math.cos(ang) * 0.7, 3.8 + i * 0.15, Math.sin(ang) * 0.7, Math.sin(ang) * 0.55, 0, -Math.cos(ang) * 0.55);
+        pushLocal(cardArr, Math.cos(ang) * 1.4, 5.1 + (i % 2) * 0.4, Math.sin(ang) * 1.4, 0, ang + 0.3, 0);
+        pushLocal(cardArr, Math.cos(ang) * 1.4, 5.1 + (i % 2) * 0.4, Math.sin(ang) * 1.4, 0, ang + Math.PI / 2, 0);
+      }
+      pushLocal(topArr, 0, 6.2, 0, -Math.PI / 2, 0, 0);
+      pushLocal(shrubMats, Math.cos(0) * 0.6, 0.55, Math.sin(0) * 0.6, 0, 0, 0);
+      pushLocal(shrubMats, Math.cos(2.1) * 0.6, 0.55, Math.sin(2.1) * 0.6, 0, 1.45, 0);
+
+      this.colliders.push({
+        minX: tx - 0.42, maxX: tx + 0.42, minZ: tz - 0.42, maxZ: tz + 0.42,
+        minY: 0, maxY: 4.2, kind: 'tree', destructible: false,
+      });
+    }
+
+    const barkMat = new THREE.MeshStandardMaterial({ map: this.tex.bark, roughness: 0.94 });
+    const leafGreenMat = new THREE.MeshStandardMaterial({ map: this.tex.leafGreen, alphaTest: 0.45, side: THREE.DoubleSide, roughness: 0.85 });
+    const leafPinkMat = new THREE.MeshStandardMaterial({ map: this.tex.leafPink, alphaTest: 0.45, side: THREE.DoubleSide, roughness: 0.85 });
+
+    this._buildInstanced(new THREE.CylinderGeometry(0.2, 0.42, 4.4, 6), barkMat, trunkMats, { castShadow: true });
+    this._buildInstanced(new THREE.CylinderGeometry(0.08, 0.16, 2.4, 5), barkMat, branchMats);
+    const cardGeo = new THREE.PlaneGeometry(4.8, 4.2);
+    const topGeo = new THREE.PlaneGeometry(5.6, 5.6);
+    this._buildInstanced(cardGeo, leafGreenMat, greenCardMats);
+    this._buildInstanced(cardGeo, leafPinkMat, pinkCardMats);
+    this._buildInstanced(topGeo, leafGreenMat, greenTopMats);
+    this._buildInstanced(topGeo, leafPinkMat, pinkTopMats);
+    this._buildInstanced(new THREE.PlaneGeometry(1.9, 1.3), leafGreenMat, shrubMats);
   }
 
   addAutoRickshaw(x, z, rotY = 0) {
+    const sh = this._getVehicleShared();
+    const green = this._getPaintMat(0x0f7a38, 0.42, 0.35);
+    const yellow = this._getPaintMat(0xfacc15, 0.4, 0.25);
     const g = new THREE.Group();
-    const green = new THREE.MeshStandardMaterial({ color: 0x0f7a38, roughness: 0.42, metalness: 0.35 });
-    const yellow = new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.4, metalness: 0.25 });
-    const dark = new THREE.MeshStandardMaterial({ color: 0x181b20, roughness: 0.7 });
-    const glass = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.1, metalness: 0.9 });
-    const base = new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.88, 2.6), green);
-    base.position.y = 0.64;
-    const hood = new THREE.Mesh(new THREE.BoxGeometry(1.34, 0.8, 1.65), yellow);
-    hood.position.set(0, 1.42, 0.25);
-    const wind = new THREE.Mesh(new THREE.BoxGeometry(1.22, 0.56, 0.12), glass);
-    wind.position.set(0, 1.32, -0.62);
-    const wGeo = new THREE.CylinderGeometry(0.24, 0.24, 0.18, 10);
-    wGeo.rotateZ(Math.PI / 2);
-    const wf = new THREE.Mesh(wGeo, dark); wf.position.set(0, 0.24, -0.95);
-    const wbl = new THREE.Mesh(wGeo, dark); wbl.position.set(-0.66, 0.24, 0.78);
-    const wbr = new THREE.Mesh(wGeo, dark); wbr.position.set(0.66, 0.24, 0.78);
+    const base = new THREE.Mesh(sh.boxGeo, green);
+    base.scale.set(1.4, 0.88, 2.6); base.position.y = 0.64;
+    const hood = new THREE.Mesh(sh.boxGeo, yellow);
+    hood.scale.set(1.34, 0.8, 1.65); hood.position.set(0, 1.42, 0.25);
+    const wind = new THREE.Mesh(sh.boxGeo, sh.glass);
+    wind.scale.set(1.22, 0.56, 0.12); wind.position.set(0, 1.32, -0.62);
+    const wf = new THREE.Mesh(sh.wheelGeo, sh.dark); wf.scale.set(0.18, 0.24, 0.24); wf.position.set(0, 0.24, -0.95);
+    const wbl = new THREE.Mesh(sh.wheelGeo, sh.dark); wbl.scale.set(0.18, 0.24, 0.24); wbl.position.set(-0.66, 0.24, 0.78);
+    const wbr = new THREE.Mesh(sh.wheelGeo, sh.dark); wbr.scale.set(0.18, 0.24, 0.24); wbr.position.set(0.66, 0.24, 0.78);
     g.add(base, hood, wind, wf, wbl, wbr);
     g.position.set(x, 0, z);
     g.rotation.y = rotY;
@@ -1126,21 +1145,19 @@ export class World {
   }
 
   addBMTCBus(x, z, rotY = 0) {
+    const sh = this._getVehicleShared();
+    const blue = this._getPaintMat(0x0b5cab, 0.35, 0.42);
+    const white = this._getPaintMat(0xf1f5f9, 0.35, 0.25);
     const g = new THREE.Group();
-    const blue = new THREE.MeshStandardMaterial({ color: 0x0b5cab, roughness: 0.35, metalness: 0.42 });
-    const white = new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.35, metalness: 0.25 });
-    const glass = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.08, metalness: 0.9 });
-    const dark = new THREE.MeshStandardMaterial({ color: 0x111418, roughness: 0.8 });
-    const lower = new THREE.Mesh(new THREE.BoxGeometry(2.6, 1.35, 9.6), blue);
-    lower.position.y = 1.1; lower.castShadow = true;
-    const upper = new THREE.Mesh(new THREE.BoxGeometry(2.58, 1.55, 9.56), white);
-    upper.position.y = 2.55; upper.castShadow = true;
-    const wins = new THREE.Mesh(new THREE.BoxGeometry(2.64, 0.95, 8.6), glass);
-    wins.position.y = 2.55;
-    const wGeo = new THREE.CylinderGeometry(0.46, 0.46, 0.3, 12);
-    wGeo.rotateZ(Math.PI / 2);
+    const lower = new THREE.Mesh(sh.boxGeo, blue);
+    lower.scale.set(2.6, 1.35, 9.6); lower.position.y = 1.1; lower.castShadow = !this.isMobile;
+    const upper = new THREE.Mesh(sh.boxGeo, white);
+    upper.scale.set(2.58, 1.55, 9.56); upper.position.y = 2.55; upper.castShadow = !this.isMobile;
+    const wins = new THREE.Mesh(sh.boxGeo, sh.glass);
+    wins.scale.set(2.64, 0.95, 8.6); wins.position.y = 2.55;
     for (const [wx, wz] of [[-1.26, -2.9], [1.26, -2.9], [-1.26, 2.8], [1.26, 2.8]]) {
-      const w = new THREE.Mesh(wGeo, dark);
+      const w = new THREE.Mesh(sh.wheelGeo, sh.dark);
+      w.scale.set(0.3, 0.46, 0.46);
       w.position.set(wx, 0.46, wz);
       g.add(w);
     }
@@ -1338,7 +1355,7 @@ export class World {
     const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, thick), mat);
     mesh.position.set(x, h / 2, z);
     mesh.rotation.y = yaw;
-    mesh.castShadow = true;
+    mesh.castShadow = !this.isMobile;
     mesh.receiveShadow = true;
     this.scene.add(mesh);
 
@@ -1395,28 +1412,35 @@ export class World {
       const targetOp = camY > 36 ? 0.14 : camY > 14 ? THREE.MathUtils.lerp(0.88, 0.14, (camY - 14) / 22) : 0.88;
       this.detailGround.material.opacity = THREE.MathUtils.lerp(this.detailGround.material.opacity, targetOp, Math.min(1, dt * 6));
     }
-    // Keep landmark pins crisp from the sky, subtle and unobtrusive while fighting on foot
+    // Keep landmark pins crisp from the sky, subtle while fighting on foot (only update on threshold crossing!)
     if (this.landmarkPins && this.landmarkPins.length > 0) {
-      const targetPinOp = camY < 16 ? 0.45 : 0.94;
-      const targetScale = camY < 16 ? 30 : 44;
-      for (const sp of this.landmarkPins) {
-        sp.material.opacity = targetPinOp;
-        sp.scale.set(targetScale, targetScale * (12 / 44), 1);
+      const compact = camY < 16;
+      if (compact !== this.lastPinCompact) {
+        this.lastPinCompact = compact;
+        const targetPinOp = compact ? 0.45 : 0.94;
+        const targetScale = compact ? 30 : 44;
+        for (const sp of this.landmarkPins) {
+          sp.material.opacity = targetPinOp;
+          sp.scale.set(targetScale, targetScale * (12 / 44), 1);
+        }
       }
     }
     if (this.metroTrain) {
       const mg = this.poiById('mgmetro');
       this.metroTrain.position.x = mg.x - 40 + Math.sin(time * 0.22) * 52;
     }
-    if (this.planeProps) {
+    if (this.planeProps && this.planeGroup?.visible) {
       for (const p of this.planeProps) p.rotation.z += dt * 32;
     }
     if (this.flagMesh) {
       this.flagMesh.rotation.y = Math.sin(time * 2.2) * 0.2;
     }
-    for (const gw of [...this.glooWalls]) {
-      gw.life -= dt;
-      if (gw.life <= 0) this.removeGlooWall(gw);
+    if (this.glooWalls.length > 0) {
+      for (let i = this.glooWalls.length - 1; i >= 0; i--) {
+        const gw = this.glooWalls[i];
+        gw.life -= dt;
+        if (gw.life <= 0) this.removeGlooWall(gw);
+      }
     }
   }
 
@@ -1457,15 +1481,16 @@ export class World {
     }
   }
 
-  raycastColliders(origin, dir, maxDist) {
+  raycastColliders(origin, dir, maxDist, outPoint = null) {
     let bestT = maxDist;
     let bestCol = null;
     const invX = Math.abs(dir.x) > 1e-6 ? 1 / dir.x : 1e9;
     const invY = Math.abs(dir.y) > 1e-6 ? 1 / dir.y : 1e9;
     const invZ = Math.abs(dir.z) > 1e-6 ? 1 / dir.z : 1e9;
 
-    for (let i = 0; i < this.colliders.length; i++) {
-      const c = this.colliders[i];
+    const cols = this.colliders;
+    for (let i = 0; i < cols.length; i++) {
+      const c = cols[i];
       const t1 = (c.minX - origin.x) * invX;
       const t2 = (c.maxX - origin.x) * invX;
       const t3 = (c.minY - origin.y) * invY;
@@ -1491,15 +1516,16 @@ export class World {
       }
     }
 
+    const px = origin.x + dir.x * bestT;
+    const py = origin.y + dir.y * bestT;
+    const pz = origin.z + dir.z * bestT;
+    const point = outPoint ? outPoint.set(px, py, pz) : new THREE.Vector3(px, py, pz);
+
     return {
       hit: bestT < maxDist,
       dist: bestT,
       collider: bestCol,
-      point: new THREE.Vector3(
-        origin.x + dir.x * bestT,
-        origin.y + dir.y * bestT,
-        origin.z + dir.z * bestT
-      ),
+      point,
     };
   }
 }
