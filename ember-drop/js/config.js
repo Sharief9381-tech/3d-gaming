@@ -12,6 +12,7 @@ export const GRAVITY = 26;
 export const WATER_LEVEL = -0.5;
 
 export const SKINS = [
+  { id: 'bhai', name: 'BHAI', model: 'billboard', primary: '#0a0d14', secondary: '#10b981', accent: '#10b981', visor: '#2563eb' },
   { id: 'urban', name: 'Urban Ops', primary: '#3d4552', secondary: '#1c2026', accent: '#d97706', visor: '#0a0f18' },
   { id: 'olive', name: 'Ranger', primary: '#4b5a3c', secondary: '#262b20', accent: '#c2a878', visor: '#0d120b' },
   { id: 'sand', name: 'Desert', primary: '#a68b64', secondary: '#3a3126', accent: '#e5d3b3', visor: '#1c1813' },
