@@ -1508,8 +1508,8 @@ class EmberDropGame {
     const moveZ = rightZ * ix - fwdZ * iz;
 
     if (me.dropping) {
-      if (iz < -0.1) this.camOrbitTarget = Math.PI;
-      else if (iz > 0.1) this.camOrbitTarget = 0;
+      if (iz < -0.1) this.camOrbitTarget = 0;
+      else if (iz > 0.1) this.camOrbitTarget = Math.PI;
       me.pos.x += moveX * 32 * dt;
       me.pos.z += moveZ * 32 * dt;
       me.pos.y -= 20 * dt;
@@ -1565,14 +1565,15 @@ class EmberDropGame {
 
     this.world.resolveMovement(me.pos, PLAYER_RADIUS, me.crouch ? CROUCH_HEIGHT : PLAYER_HEIGHT);
 
-    // Camera direction: moving forward shows the frontside (Math.PI), moving backward shows the opposite/back side (0)
+    // Battle Royale camera: moving forward keeps camera behind you looking ahead at enemies (0);
+    // moving backward swings camera to the opposite side (Math.PI) so you see behind you as you backpedal.
     const isAimingOrFiring = Boolean(this.ads || this.firing || me.muzzleTimer > 0);
     if (isAimingOrFiring) {
       this.camOrbitTarget = 0;
     } else if (iz < -0.1) {
-      this.camOrbitTarget = Math.PI;
-    } else if (iz > 0.1) {
       this.camOrbitTarget = 0;
+    } else if (iz > 0.1) {
+      this.camOrbitTarget = Math.PI;
     }
 
     // Free Fire third-person body turn: face movement when advancing/strafing, backpedal cleanly when moving back, snap on ADS/Fire
