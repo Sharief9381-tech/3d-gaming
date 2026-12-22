@@ -3,16 +3,16 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import {
   SKINS, WEAPONS, POIS, ZONE_PHASES, BOT_NAMES, MAX_PLAYERS,
   PLAYER_MAX_HP, PLAYER_MAX_ARMOR, PLAYER_RADIUS, PLAYER_HEIGHT,
-  CROUCH_HEIGHT, GRAVITY, HALF_WORLD,
-} from './config.js?v=9';
+  CROUCH_HEIGHT, GRAVITY, HALF_WORLD, SCALE_CONFIG,
+} from './config.js?v=11';
 import { latLonToWorld } from './geo.js';
 import { sound } from './audio.js';
 import {
   createCharacterMesh, setCharacterSkin, setCharacterWeapon,
   animateCharacter, triggerHitFlash, preloadRealSoldier,
-} from './character.js?v=16';
-import { World, getTerrainHeight, getNearestPOI } from './world.js?v=17';
-import { NetManager } from './net.js?v=18';
+} from './character.js?v=17';
+import { World, getTerrainHeight, getNearestPOI } from './world.js?v=18';
+import { NetManager, quantize } from './net.js?v=19';
 
 const $ = (id) => document.getElementById(id);
 
@@ -118,7 +118,11 @@ class EmberDropGame {
       antialias: !this.isTouch,
       powerPreference: 'high-performance',
     });
-    this.renderer.setPixelRatio(this.isTouch ? 1.0 : Math.min(window.devicePixelRatio || 1, 1.25));
+    this.targetPixelRatio = this.isTouch ? 1.0 : Math.min(window.devicePixelRatio || 1, 1.25);
+    this.currentPixelRatio = this.targetPixelRatio;
+    this.fpsAccum = 0;
+    this.fpsFrames = 0;
+    this.renderer.setPixelRatio(this.currentPixelRatio);
     this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.renderer.shadowMap.enabled = !this.isTouch;
     if (!this.isTouch) {
@@ -186,10 +190,17 @@ class EmberDropGame {
     this.pointerLocked = false;
     this.snapTimer = 0;
     this.poseTimer = 0;
+    this.lastSentPose = { x: NaN, y: NaN, z: NaN, yaw: NaN, c: false, d: false, ip: true, w: '' };
+    this.lastPoseSentAt = 0;
     this.hudTimer = 0;
     this.frameCount = 0;
     this.nextLootId = 1;
     this.particleGeo = new THREE.BoxGeometry(0.11, 0.11, 0.11);
+    this.lootWeaponGeo = new THREE.BoxGeometry(0.9, 0.28, 0.34);
+    this.lootItemGeo = new THREE.BoxGeometry(0.55, 0.45, 0.55);
+    this.lootRingGeo = new THREE.RingGeometry(0.45, 0.62, 14);
+    this.lootMatCache = new Map();
+    this.initPools();
     this.lastTime = performance.now();
     this.elapsed = 0;
 
@@ -300,7 +311,7 @@ class EmberDropGame {
       const isBhai = s.id === 'bhai';
       btn.className = 'skin-swatch' + (isBhai ? ' skin-swatch-bhai' : '') + (s.id === this.selectedSkin ? ' active' : '');
       btn.style.background = isBhai
-        ? 'linear-gradient(135deg, #090d14 0%, #090d14 50%, #10b981 100%)'
+        ? 'linear-gradient(135deg, #5a2614 0%, #2a1006 60%, #d4af37 100%)'
         : `linear-gradient(135deg, ${s.primary} 55%, ${s.secondary} 100%)`;
       if (isBhai) btn.textContent = 'BHAI';
       btn.title = s.name;
@@ -756,10 +767,8 @@ class EmberDropGame {
     this.actors.clear();
     for (const l of this.loot) this.scene.remove(l.mesh);
     this.loot = [];
-    for (const tr of this.tracers) this.scene.remove(tr.line);
-    this.tracers = [];
-    for (const p of this.particles) this.scene.remove(p.mesh);
-    this.particles = [];
+    for (const tr of this.tracers) { tr.line.visible = false; tr.active = false; }
+    for (const p of this.particles) { p.mesh.visible = false; p.active = false; }
     this.world.clearGlooWalls();
     ui.killFeed.innerHTML = '';
     ui.dmgNums.innerHTML = '';
@@ -985,6 +994,42 @@ class EmberDropGame {
     }
   }
 
+  initPools() {
+    const tCount = this.isTouch ? SCALE_CONFIG.tracerPoolMobile : SCALE_CONFIG.tracerPoolDesktop;
+    for (let i = 0; i < tCount; i++) {
+      const geo = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3()]);
+      const mat = new THREE.LineBasicMaterial({ color: 0xffe48f, transparent: true, opacity: 0.9 });
+      const line = new THREE.Line(geo, mat);
+      line.visible = false;
+      line.frustumCulled = false;
+      this.scene.add(line);
+      this.tracers.push({ line, life: 0, maxLife: 0.085, active: false });
+    }
+    this.tracerCursor = 0;
+
+    const pCount = this.isTouch ? SCALE_CONFIG.particlePoolMobile : SCALE_CONFIG.particlePoolDesktop;
+    for (let i = 0; i < pCount; i++) {
+      const mat = new THREE.MeshBasicMaterial({ color: 0xffb347, transparent: true, opacity: 1 });
+      const mesh = new THREE.Mesh(this.particleGeo, mat);
+      mesh.visible = false;
+      this.scene.add(mesh);
+      this.particles.push({ mesh, vel: new THREE.Vector3(), life: 0, maxLife: 0.45, active: false });
+    }
+    this.particleCursor = 0;
+  }
+
+  _getLootMaterials(colorHex) {
+    let pair = this.lootMatCache.get(colorHex);
+    if (!pair) {
+      pair = {
+        box: new THREE.MeshStandardMaterial({ color: colorHex, emissive: colorHex, emissiveIntensity: 0.35, roughness: 0.35 }),
+        ring: new THREE.MeshBasicMaterial({ color: colorHex, transparent: true, opacity: 0.65, side: THREE.DoubleSide }),
+      };
+      this.lootMatCache.set(colorHex, pair);
+    }
+    return pair;
+  }
+
   addLootItem(x, z, kind, weaponId = 'ar', value = 1) {
     const y = getTerrainHeight(x, z) + 0.42;
     let color = 0xffbf3f;
@@ -993,15 +1038,10 @@ class EmberDropGame {
     else if (kind === 'vest' || kind === 'helmet') color = 0x60a5fa;
     else color = new THREE.Color(WEAPONS[weaponId].rarity).getHex();
 
+    const mats = this._getLootMaterials(color);
     const g = new THREE.Group();
-    const box = new THREE.Mesh(
-      kind === 'weapon' ? new THREE.BoxGeometry(0.9, 0.28, 0.34) : new THREE.BoxGeometry(0.55, 0.45, 0.55),
-      new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: 0.35, roughness: 0.35 })
-    );
-    const ring = new THREE.Mesh(
-      new THREE.RingGeometry(0.45, 0.62, 16),
-      new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.65, side: THREE.DoubleSide })
-    );
+    const box = new THREE.Mesh(kind === 'weapon' ? this.lootWeaponGeo : this.lootItemGeo, mats.box);
+    const ring = new THREE.Mesh(this.lootRingGeo, mats.ring);
     ring.rotation.x = -Math.PI / 2;
     ring.position.y = -0.3;
     g.add(box, ring);
@@ -1118,34 +1158,35 @@ class EmberDropGame {
   }
 
   spawnTracer(from, to, color = 0xffe48f) {
-    const geo = new THREE.BufferGeometry().setFromPoints([from.clone(), to.clone()]);
-    const mat = new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.9 });
-    const line = new THREE.Line(geo, mat);
-    this.scene.add(line);
-    this.tracers.push({ line, life: 0.085, maxLife: 0.085 });
+    if (this.tracers.length === 0) return;
+    const tr = this.tracers[this.tracerCursor];
+    this.tracerCursor = (this.tracerCursor + 1) % this.tracers.length;
+    const posAttr = tr.line.geometry.attributes.position;
+    posAttr.setXYZ(0, from.x, from.y, from.z);
+    posAttr.setXYZ(1, to.x, to.y, to.z);
+    posAttr.needsUpdate = true;
+    tr.line.material.color.setHex(color);
+    tr.line.material.opacity = 0.9;
+    tr.line.visible = true;
+    tr.life = 0.085;
+    tr.maxLife = 0.085;
+    tr.active = true;
   }
 
   spawnBurst(pos, color = 0xffb347, count = 7) {
-    const maxParticles = this.isTouch ? 20 : 40;
+    if (this.particles.length === 0) return;
     const n = this.isTouch ? Math.min(4, count) : count;
     for (let i = 0; i < n; i++) {
-      if (this.particles.length >= maxParticles) {
-        const old = this.particles.shift();
-        this.scene.remove(old.mesh);
-        old.mesh.material.dispose();
-      }
-      const m = new THREE.Mesh(
-        this.particleGeo,
-        new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 1 })
-      );
-      m.position.copy(pos);
-      this.scene.add(m);
-      this.particles.push({
-        mesh: m,
-        vel: new THREE.Vector3((Math.random() - 0.5) * 7, 2 + Math.random() * 5, (Math.random() - 0.5) * 7),
-        life: 0.25 + Math.random() * 0.25,
-        maxLife: 0.5,
-      });
+      const p = this.particles[this.particleCursor];
+      this.particleCursor = (this.particleCursor + 1) % this.particles.length;
+      p.mesh.position.copy(pos);
+      p.mesh.material.color.setHex(color);
+      p.mesh.material.opacity = 1;
+      p.mesh.visible = true;
+      p.vel.set((Math.random() - 0.5) * 7, 2 + Math.random() * 5, (Math.random() - 0.5) * 7);
+      p.life = 0.25 + Math.random() * 0.25;
+      p.maxLife = p.life;
+      p.active = true;
     }
   }
 
@@ -1932,17 +1973,22 @@ class EmberDropGame {
       a.mesh.rotation.y = a.yaw;
       a.mesh.visible = !a.inPlane;
       const spd = Math.hypot(a.pos.x - prevX, a.pos.y - prevY, a.pos.z - prevZ) / Math.max(0.001, dt);
-      animateCharacter(a.mesh, dt, {
-        speed: spd,
-        sprint: spd > 10.6,
-        aim: a.muzzleTimer > 0,
-        crouch: a.crouch,
-        grounded: !a.dropping,
-        dropping: a.dropping,
-        camera: this.camera,
-        hpRatio: a.hp / (a.maxHp || PLAYER_MAX_HP),
-        showBar: true,
-      });
+      const dxCam = a.pos.x - this.camera.position.x;
+      const dzCam = a.pos.z - this.camera.position.z;
+      const farRemote = (dxCam * dxCam + dzCam * dzCam) > SCALE_CONFIG.remoteAnimNearDistSq;
+      if (!farRemote || (this.frameCount & 3) === 0) {
+        animateCharacter(a.mesh, farRemote ? dt * 4 : dt, {
+          speed: spd,
+          sprint: spd > 10.6,
+          aim: a.muzzleTimer > 0,
+          crouch: a.crouch,
+          grounded: !a.dropping,
+          dropping: a.dropping,
+          camera: this.camera,
+          hpRatio: a.hp / (a.maxHp || PLAYER_MAX_HP),
+          showBar: !farRemote,
+        });
+      }
     }
   }
 
@@ -2025,36 +2071,47 @@ class EmberDropGame {
   }
 
   updateFX(dt) {
-    // Rotate floating loot
-    for (const item of this.loot) {
+    // Distance-culled floating loot animation (scales smoothly to hundreds of loot spawns!)
+    const cullDist = this.isTouch ? SCALE_CONFIG.lootCullDistMobile : SCALE_CONFIG.lootCullDistDesktop;
+    const cullSq = cullDist * cullDist;
+    const cx = this.camera.position.x;
+    const cz = this.camera.position.z;
+    for (let i = 0; i < this.loot.length; i++) {
+      const item = this.loot[i];
+      const dx = item.x - cx;
+      const dz = item.z - cz;
+      const vis = (dx * dx + dz * dz) <= cullSq;
+      if (item.mesh.visible !== vis) item.mesh.visible = vis;
+      if (!vis) continue;
       item.mesh.rotation.y += dt * 1.4;
       item.mesh.position.y = item.y + Math.sin(this.elapsed * 2.5 + item.id) * 0.09;
     }
 
-    // Bullet tracers
-    for (let i = this.tracers.length - 1; i >= 0; i--) {
+    // Pooled bullet tracers (zero GC/dispose stalls!)
+    for (let i = 0; i < this.tracers.length; i++) {
       const tr = this.tracers[i];
+      if (!tr.active) continue;
       tr.life -= dt;
-      tr.line.material.opacity = Math.max(0, tr.life / tr.maxLife);
       if (tr.life <= 0) {
-        this.scene.remove(tr.line);
-        tr.line.geometry.dispose();
-        tr.line.material.dispose();
-        this.tracers.splice(i, 1);
+        tr.active = false;
+        tr.line.visible = false;
+      } else {
+        tr.line.material.opacity = tr.life / tr.maxLife;
       }
     }
 
-    // Particles
-    for (let i = this.particles.length - 1; i >= 0; i--) {
+    // Pooled particles (zero GC/dispose stalls!)
+    for (let i = 0; i < this.particles.length; i++) {
       const p = this.particles[i];
+      if (!p.active) continue;
       p.life -= dt;
-      p.vel.y -= 18 * dt;
-      p.mesh.position.addScaledVector(p.vel, dt);
-      p.mesh.material.opacity = Math.max(0, p.life / p.maxLife);
       if (p.life <= 0) {
-        this.scene.remove(p.mesh);
-        p.mesh.material.dispose();
-        this.particles.splice(i, 1);
+        p.active = false;
+        p.mesh.visible = false;
+      } else {
+        p.vel.y -= 18 * dt;
+        p.mesh.position.addScaledVector(p.vel, dt);
+        p.mesh.material.opacity = p.life / p.maxLife;
       }
     }
 
@@ -2287,14 +2344,21 @@ class EmberDropGame {
     if (msg.t === 'pose') {
       const a = this.actors.get(msg.id);
       if (a && !a.isMe) {
-        a.targetPos.set(msg.x, msg.y, msg.z);
-        a.targetYaw = msg.yaw;
+        const bound = HALF_WORLD + 40;
+        const px = Math.max(-bound, Math.min(bound, Number(msg.x) || 0));
+        const py = Math.max(-5, Math.min(220, Number(msg.y) || 0));
+        const pz = Math.max(-bound, Math.min(bound, Number(msg.z) || 0));
+        a.targetPos.set(px, py, pz);
+        a.targetYaw = Number(msg.yaw) || 0;
         a.crouch = !!msg.c;
         a.dropping = !!msg.d;
         a.inPlane = !!msg.ip;
-        if (msg.w) setCharacterWeapon(a.mesh, msg.w);
+        if (msg.w && WEAPONS[msg.w]) {
+          a.remoteWeaponId = msg.w;
+          setCharacterWeapon(a.mesh, msg.w);
+        }
       }
-      if (this.net.isHost) this.net.broadcast(msg, fromId);
+      // Host batches all poses in periodic O(N) snap broadcasts instead of O(N^2) per-packet echoing!
       return;
     }
     if (msg.t === 'drop') {
@@ -2331,10 +2395,11 @@ class EmberDropGame {
     if (msg.t === 'hit') {
       const target = this.actors.get(msg.targetId);
       const attacker = this.actors.get(msg.attackerId || fromId);
-      if (target && (this.net.isHost || target.isMe)) {
-        this.applyDamage(target, msg.dmg, attacker, msg.weapon || 'GUN', !!msg.hs);
+      const safeDmg = Math.max(0, Math.min(SCALE_CONFIG.maxDamagePerHit, Number(msg.dmg) || 0));
+      if (target && safeDmg > 0 && (this.net.isHost || target.isMe)) {
+        this.applyDamage(target, safeDmg, attacker, String(msg.weapon || 'GUN').slice(0, 16), !!msg.hs);
       }
-      if (this.net.isHost) this.net.sendTo(msg.targetId, msg);
+      if (this.net.isHost) this.net.sendTo(msg.targetId, { ...msg, dmg: safeDmg });
       return;
     }
     if (msg.t === 'kill') {
@@ -2352,9 +2417,11 @@ class EmberDropGame {
         a.targetPos.set(s.x, s.y, s.z);
         a.targetYaw = s.yaw;
         a.hp = s.hp;
-        a.alive = s.al;
-        a.inPlane = s.ip;
-        a.dropping = s.dr;
+        a.alive = !!s.al;
+        a.crouch = !!s.c;
+        a.inPlane = !!s.ip;
+        a.dropping = !!s.dr;
+        if (s.w && WEAPONS[s.w]) setCharacterWeapon(a.mesh, s.w);
         if (!s.al) a.mesh.visible = false;
       }
     }
@@ -2364,23 +2431,77 @@ class EmberDropGame {
     if (!this.net.isOnline) return;
     const me = this.getMe();
     this.poseTimer -= dt;
-    if (me && me.alive && this.poseTimer <= 0) {
-      this.poseTimer = 0.05;
+    // Delta + quantized pose updates (15Hz when moving, heartbeat 0.45s when idle)
+    if (me && me.alive && !this.net.isHost && this.poseTimer <= 0) {
       const aw = this.getActiveWeapon(me);
-      this.net.send({
-        t: 'pose', id: me.id,
-        x: me.pos.x, y: me.pos.y, z: me.pos.z,
-        yaw: me.yaw, c: me.crouch, d: me.dropping, ip: me.inPlane,
-        w: aw ? aw.weaponId : 'pistol',
-      });
+      const wId = aw ? aw.weaponId : 'pistol';
+      const qx = quantize(me.pos.x);
+      const qy = quantize(me.pos.y);
+      const qz = quantize(me.pos.z);
+      const qyaw = quantize(me.yaw);
+      const lp = this.lastSentPose;
+      const changed = (qx !== lp.x || qy !== lp.y || qz !== lp.z || qyaw !== lp.yaw || me.crouch !== lp.c || me.dropping !== lp.d || me.inPlane !== lp.ip || wId !== lp.w);
+      const heartbeatDue = (this.elapsed - this.lastPoseSentAt) >= SCALE_CONFIG.poseHeartbeatInterval;
+      if (changed || heartbeatDue) {
+        this.poseTimer = SCALE_CONFIG.poseSendInterval;
+        this.lastPoseSentAt = this.elapsed;
+        lp.x = qx; lp.y = qy; lp.z = qz; lp.yaw = qyaw; lp.c = me.crouch; lp.d = me.dropping; lp.ip = me.inPlane; lp.w = wId;
+        this.net.send({
+          t: 'pose', id: me.id,
+          x: qx, y: qy, z: qz,
+          yaw: qyaw, c: me.crouch ? 1 : 0, d: me.dropping ? 1 : 0, ip: me.inPlane ? 1 : 0,
+          w: wId,
+        });
+      }
     }
 
+    // Host broadcasts a single batched O(N) quantized snapshot (~15Hz) instead of echoing O(N^2) pose packets
     if (this.net.isHost) {
       this.snapTimer -= dt;
       if (this.snapTimer <= 0) {
-        this.snapTimer = 0.5;
-        this.net.broadcast({ t: 'snap', zone: this.zone, actors: [] });
+        this.snapTimer = SCALE_CONFIG.hostSnapInterval;
+        const actors = [];
+        for (const a of this.actors.values()) {
+          const aw = this.getActiveWeapon(a);
+          const srcPos = a.isMe ? a.pos : a.targetPos;
+          const srcYaw = a.isMe ? a.yaw : a.targetYaw;
+          actors.push({
+            id: a.id,
+            x: quantize(srcPos.x),
+            y: quantize(srcPos.y),
+            z: quantize(srcPos.z),
+            yaw: quantize(srcYaw),
+            hp: Math.round(a.hp),
+            al: a.alive ? 1 : 0,
+            c: a.crouch ? 1 : 0,
+            ip: a.inPlane ? 1 : 0,
+            dr: a.dropping ? 1 : 0,
+            w: aw ? aw.weaponId : (a.remoteWeaponId || 'pistol'),
+          });
+        }
+        this.net.broadcast({ t: 'snap', zone: this.zone, actors });
       }
+    }
+  }
+
+  updateDynamicResolution(dt) {
+    this.fpsAccum += dt;
+    this.fpsFrames++;
+    if (this.fpsAccum < 1.2) return;
+    const avgFps = this.fpsFrames / this.fpsAccum;
+    this.fpsAccum = 0;
+    this.fpsFrames = 0;
+
+    let next = this.currentPixelRatio;
+    if (avgFps < 38 && next > 0.72) {
+      next = Math.max(0.72, next - 0.12);
+    } else if (avgFps > 56 && next < this.targetPixelRatio) {
+      next = Math.min(this.targetPixelRatio, next + 0.08);
+    }
+    if (Math.abs(next - this.currentPixelRatio) >= 0.04) {
+      this.currentPixelRatio = next;
+      this.renderer.setPixelRatio(next);
+      this.renderer.setSize(window.innerWidth, window.innerHeight);
     }
   }
 
@@ -2407,6 +2528,7 @@ class EmberDropGame {
     if (!this.paused && this.state !== 'RESULT') {
       this.frameCount++;
       this.matchTime += dt;
+      this.updateDynamicResolution(dt);
       this.updatePlane(dt);
       this.updateZone(dt);
       this.updatePlayer(dt);
