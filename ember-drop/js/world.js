@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { WORLD_SIZE, HALF_WORLD, POIS } from './config.js';
+import { WORLD_SIZE, HALF_WORLD, POIS, SCALE_CONFIG } from './config.js?v=11';
 import { createTextures, createSignTexture } from './textures.js?v=17';
 import { latLonToWorld, loadRealMapTiles, fetchBengaluruOSMData } from './geo.js?v=17';
 
@@ -61,7 +61,11 @@ export class World {
     this.isMobile = Boolean(isMobile);
     this.tex = createTextures();
     this.colliders = [];
+    this.colliderGrid = new Map(); // cellKey -> collider[]
+    this.cellSize = SCALE_CONFIG.spatialCellSize || 32;
+    this.glooGeo = new THREE.BoxGeometry(4.6, 2.65, 0.55);
     this.glooWalls = [];
+    this.rayStamp = 1;
     this.lootSpawns = [];
     this.buildingFootprints = [];
     this.roads = [];
@@ -253,7 +257,7 @@ export class World {
     this.scene.add(mesh);
 
     if (!opts.noCollide) {
-      this.colliders.push({
+      this._registerCollider({
         minX: x - w / 2, maxX: x + w / 2,
         minZ: z - d / 2, maxZ: z + d / 2,
         minY: y, maxY: y + h,
@@ -662,7 +666,7 @@ export class World {
     this.scene.add(g);
     const hw = Math.abs(Math.cos(rotY)) * 1.0 + Math.abs(Math.sin(rotY)) * 2.15;
     const hd = Math.abs(Math.sin(rotY)) * 1.0 + Math.abs(Math.cos(rotY)) * 2.15;
-    this.colliders.push({
+    this._registerCollider({
       minX: x - hw, maxX: x + hw, minZ: z - hd, maxZ: z + hd,
       minY: 0, maxY: 1.6, kind: 'solid', destructible: false,
     });
@@ -827,7 +831,7 @@ export class World {
       this.addSolidBox(sx, 0, sz, 11.5, 11.0, 9.5, standMat, { rotY: -a + Math.PI / 2, noCollide: true });
       this.addSolidBox(sx, 11.2, sz, 13.5, 0.75, 11.5, canopyMat, { rotY: -a + Math.PI / 2, noCollide: true });
       // Register compact collision pillar inside each stand segment
-      this.colliders.push({
+      this._registerCollider({
         minX: sx - 4.2, maxX: sx + 4.2, minZ: sz - 4.2, maxZ: sz + 4.2,
         minY: 0, maxY: 11.0, kind: 'solid', destructible: false,
       });
@@ -894,9 +898,7 @@ export class World {
 
     // Elevated MG Road viaduct oriented slightly West-East matching real MG Road bearing
     const deck = this.addSolidBox(mx - 40, 7.6, mz, 145, 1.5, 7.2, deckMat, { noCollide: true });
-    deck.receiveShadow = true;
-
-    for (let x = mx - 104; x <= mx + 24; x += 22) {
+    for (let x = mx - 102; x <= mx + 24; x += 22) {
       this.addSolidBox(x, 0, mz, 2.4, 7.8, 2.4, pierMat, { roughness: 0.85 });
     }
 
@@ -998,7 +1000,7 @@ export class World {
       mesh.receiveShadow = true;
       this.scene.add(mesh);
 
-      this.colliders.push({
+      this._registerCollider({
         minX: cx - wSpan * 0.42, maxX: cx + wSpan * 0.42,
         minZ: cz - dSpan * 0.42, maxZ: cz + dSpan * 0.42,
         minY: 0, maxY: h,
@@ -1099,7 +1101,7 @@ export class World {
       pushLocal(shrubMats, Math.cos(0) * 0.6, 0.55, Math.sin(0) * 0.6, 0, 0, 0);
       pushLocal(shrubMats, Math.cos(2.1) * 0.6, 0.55, Math.sin(2.1) * 0.6, 0, 1.45, 0);
 
-      this.colliders.push({
+      this._registerCollider({
         minX: tx - 0.42, maxX: tx + 0.42, minZ: tz - 0.42, maxZ: tz + 0.42,
         minY: 0, maxY: 4.2, kind: 'tree', destructible: false,
       });
@@ -1138,7 +1140,7 @@ export class World {
     g.position.set(x, 0, z);
     g.rotation.y = rotY;
     this.scene.add(g);
-    this.colliders.push({
+    this._registerCollider({
       minX: x - 1.0, maxX: x + 1.0, minZ: z - 1.3, maxZ: z + 1.3,
       minY: 0, maxY: 1.85, kind: 'solid', destructible: false,
     });
@@ -1167,7 +1169,7 @@ export class World {
     this.scene.add(g);
     const hw = Math.abs(Math.cos(rotY)) * 1.4 + Math.abs(Math.sin(rotY)) * 4.8;
     const hd = Math.abs(Math.sin(rotY)) * 1.4 + Math.abs(Math.cos(rotY)) * 4.8;
-    this.colliders.push({
+    this._registerCollider({
       minX: x - hw, maxX: x + hw, minZ: z - hd, maxZ: z + hd,
       minY: 0, maxY: 3.4, kind: 'solid', destructible: false,
     });
@@ -1352,7 +1354,7 @@ export class World {
       transparent: true,
       opacity: 0.92,
     });
-    const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, thick), mat);
+    const mesh = new THREE.Mesh(this.glooGeo, mat);
     mesh.position.set(x, h / 2, z);
     mesh.rotation.y = yaw;
     mesh.castShadow = !this.isMobile;
@@ -1371,9 +1373,59 @@ export class World {
       kind: 'gloo', destructible: true,
       hp: 260, maxHp: 260, mesh, id, life: 32,
     };
-    this.colliders.push(col);
+    this._registerCollider(col);
     this.glooWalls.push(col);
     return col;
+  }
+
+  _cellKey(cx, cz) {
+    return (cx + 512) * 1024 + (cz + 512);
+  }
+
+  _registerCollider(col) {
+    if (!col) return col;
+    this.colliders.push(col);
+    const cs = this.cellSize;
+    const minCx = Math.floor(col.minX / cs);
+    const maxCx = Math.floor(col.maxX / cs);
+    const minCz = Math.floor(col.minZ / cs);
+    const maxCz = Math.floor(col.maxZ / cs);
+    for (let cx = minCx; cx <= maxCx; cx++) {
+      for (let cz = minCz; cz <= maxCz; cz++) {
+        const key = this._cellKey(cx, cz);
+        let bucket = this.colliderGrid.get(key);
+        if (!bucket) {
+          bucket = [];
+          this.colliderGrid.set(key, bucket);
+        }
+        bucket.push(col);
+      }
+    }
+    return col;
+  }
+
+  _unregisterCollider(col) {
+    const cs = this.cellSize;
+    const minCx = Math.floor(col.minX / cs);
+    const maxCx = Math.floor(col.maxX / cs);
+    const minCz = Math.floor(col.minZ / cs);
+    const maxCz = Math.floor(col.maxZ / cs);
+    for (let cx = minCx; cx <= maxCx; cx++) {
+      for (let cz = minCz; cz <= maxCz; cz++) {
+        const bucket = this.colliderGrid.get(this._cellKey(cx, cz));
+        if (!bucket) continue;
+        const idx = bucket.indexOf(col);
+        if (idx !== -1) {
+          bucket[idx] = bucket[bucket.length - 1];
+          bucket.pop();
+        }
+      }
+    }
+    const cIdx = this.colliders.indexOf(col);
+    if (cIdx !== -1) {
+      this.colliders[cIdx] = this.colliders[this.colliders.length - 1];
+      this.colliders.pop();
+    }
   }
 
   damageGlooWall(col, amount) {
@@ -1394,12 +1446,15 @@ export class World {
   removeGlooWall(col) {
     if (col.mesh) {
       this.scene.remove(col.mesh);
-      col.mesh.geometry.dispose();
       col.mesh.material.dispose();
       col.mesh = null;
     }
-    this.colliders = this.colliders.filter((c) => c !== col);
-    this.glooWalls = this.glooWalls.filter((c) => c !== col);
+    this._unregisterCollider(col);
+    const gIdx = this.glooWalls.indexOf(col);
+    if (gIdx !== -1) {
+      this.glooWalls[gIdx] = this.glooWalls[this.glooWalls.length - 1];
+      this.glooWalls.pop();
+    }
   }
 
   clearGlooWalls() {
@@ -1449,33 +1504,49 @@ export class World {
     pos.x = Math.max(-bound, Math.min(bound, pos.x));
     pos.z = Math.max(-bound, Math.min(bound, pos.z));
 
-    for (let i = 0; i < this.colliders.length; i++) {
-      const c = this.colliders[i];
-      if (c.kind === 'roof') continue;
-      if (pos.y >= c.maxY - 0.1 || pos.y + height <= c.minY + 0.05) continue;
+    const cs = this.cellSize;
+    const minCx = Math.floor((pos.x - radius) / cs);
+    const maxCx = Math.floor((pos.x + radius) / cs);
+    const minCz = Math.floor((pos.z - radius) / cs);
+    const maxCz = Math.floor((pos.z + radius) / cs);
+    const stamp = ++this.rayStamp;
+    const rSq = radius * radius;
 
-      const closestX = Math.max(c.minX, Math.min(pos.x, c.maxX));
-      const closestZ = Math.max(c.minZ, Math.min(pos.z, c.maxZ));
-      const dx = pos.x - closestX;
-      const dz = pos.z - closestZ;
-      const distSq = dx * dx + dz * dz;
+    for (let cx = minCx; cx <= maxCx; cx++) {
+      for (let cz = minCz; cz <= maxCz; cz++) {
+        const bucket = this.colliderGrid.get(this._cellKey(cx, cz));
+        if (!bucket) continue;
+        for (let i = 0; i < bucket.length; i++) {
+          const c = bucket[i];
+          if (c._stamp === stamp) continue;
+          c._stamp = stamp;
+          if (c.kind === 'roof') continue;
+          if (pos.y >= c.maxY - 0.1 || pos.y + height <= c.minY + 0.05) continue;
 
-      if (distSq < radius * radius) {
-        const dist = Math.sqrt(distSq);
-        if (dist > 0.0001) {
-          const push = radius - dist;
-          pos.x += (dx / dist) * push;
-          pos.z += (dz / dist) * push;
-        } else {
-          const left = pos.x - c.minX;
-          const right = c.maxX - pos.x;
-          const back = pos.z - c.minZ;
-          const front = c.maxZ - pos.z;
-          const minEdge = Math.min(left, right, back, front);
-          if (minEdge === left) pos.x = c.minX - radius;
-          else if (minEdge === right) pos.x = c.maxX + radius;
-          else if (minEdge === back) pos.z = c.minZ - radius;
-          else pos.z = c.maxZ + radius;
+          const closestX = Math.max(c.minX, Math.min(pos.x, c.maxX));
+          const closestZ = Math.max(c.minZ, Math.min(pos.z, c.maxZ));
+          const dx = pos.x - closestX;
+          const dz = pos.z - closestZ;
+          const distSq = dx * dx + dz * dz;
+
+          if (distSq < rSq) {
+            const dist = Math.sqrt(distSq);
+            if (dist > 0.0001) {
+              const push = radius - dist;
+              pos.x += (dx / dist) * push;
+              pos.z += (dz / dist) * push;
+            } else {
+              const left = pos.x - c.minX;
+              const right = c.maxX - pos.x;
+              const back = pos.z - c.minZ;
+              const front = c.maxZ - pos.z;
+              const minEdge = Math.min(left, right, back, front);
+              if (minEdge === left) pos.x = c.minX - radius;
+              else if (minEdge === right) pos.x = c.maxX + radius;
+              else if (minEdge === back) pos.z = c.minZ - radius;
+              else pos.z = c.maxZ + radius;
+            }
+          }
         }
       }
     }
@@ -1488,22 +1559,50 @@ export class World {
     const invY = Math.abs(dir.y) > 1e-6 ? 1 / dir.y : 1e9;
     const invZ = Math.abs(dir.z) > 1e-6 ? 1 / dir.z : 1e9;
 
-    const cols = this.colliders;
-    for (let i = 0; i < cols.length; i++) {
-      const c = cols[i];
-      const t1 = (c.minX - origin.x) * invX;
-      const t2 = (c.maxX - origin.x) * invX;
-      const t3 = (c.minY - origin.y) * invY;
-      const t4 = (c.maxY - origin.y) * invY;
-      const t5 = (c.minZ - origin.z) * invZ;
-      const t6 = (c.maxZ - origin.z) * invZ;
+    // 2D DDA grid march: O(cells crossed) instead of scanning every collider in the world!
+    const cs = this.cellSize;
+    let cx = Math.floor(origin.x / cs);
+    let cz = Math.floor(origin.z / cs);
+    const stepX = dir.x > 0 ? 1 : dir.x < 0 ? -1 : 0;
+    const stepZ = dir.z > 0 ? 1 : dir.z < 0 ? -1 : 0;
+    const tDeltaX = stepX !== 0 ? Math.abs(cs / dir.x) : 1e9;
+    const tDeltaZ = stepZ !== 0 ? Math.abs(cs / dir.z) : 1e9;
+    let tMaxX = stepX > 0 ? ((cx + 1) * cs - origin.x) / dir.x : stepX < 0 ? (cx * cs - origin.x) / dir.x : 1e9;
+    let tMaxZ = stepZ > 0 ? ((cz + 1) * cs - origin.z) / dir.z : stepZ < 0 ? (cz * cs - origin.z) / dir.z : 1e9;
 
-      const tmin = Math.max(Math.min(t1, t2), Math.min(t3, t4), Math.min(t5, t6));
-      const tmax = Math.min(Math.max(t1, t2), Math.max(t3, t4), Math.max(t5, t6));
+    const stamp = ++this.rayStamp;
+    let traveled = 0;
+    for (let step = 0; step < 36 && traveled <= bestT; step++) {
+      const bucket = this.colliderGrid.get(this._cellKey(cx, cz));
+      if (bucket) {
+        for (let i = 0; i < bucket.length; i++) {
+          const c = bucket[i];
+          if (c._stamp === stamp) continue;
+          c._stamp = stamp;
+          const t1 = (c.minX - origin.x) * invX;
+          const t2 = (c.maxX - origin.x) * invX;
+          const t3 = (c.minY - origin.y) * invY;
+          const t4 = (c.maxY - origin.y) * invY;
+          const t5 = (c.minZ - origin.z) * invZ;
+          const t6 = (c.maxZ - origin.z) * invZ;
 
-      if (tmax >= 0 && tmin <= tmax && tmin >= 0 && tmin < bestT) {
-        bestT = tmin;
-        bestCol = c;
+          const tmin = Math.max(Math.min(t1, t2), Math.min(t3, t4), Math.min(t5, t6));
+          const tmax = Math.min(Math.max(t1, t2), Math.max(t3, t4), Math.max(t5, t6));
+
+          if (tmax >= 0 && tmin <= tmax && tmin >= 0 && tmin < bestT) {
+            bestT = tmin;
+            bestCol = c;
+          }
+        }
+      }
+      if (tMaxX < tMaxZ) {
+        traveled = tMaxX;
+        tMaxX += tDeltaX;
+        cx += stepX;
+      } else {
+        traveled = tMaxZ;
+        tMaxZ += tDeltaZ;
+        cz += stepZ;
       }
     }
 
