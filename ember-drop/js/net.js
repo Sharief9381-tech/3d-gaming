@@ -1,4 +1,11 @@
+import { SCALE_CONFIG } from './config.js?v=11';
+
 const ROOM_PREFIX = 'emberdrop-v1-';
+
+export function quantize(v, decimals = 2) {
+  const f = decimals === 2 ? 100 : 1000;
+  return Math.round((Number(v) || 0) * f) / f;
+}
 
 function makeRoomCode() {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -56,12 +63,27 @@ export class NetManager {
 
     this.peer.on('connection', (conn) => {
       conn.on('open', () => {
+        if (this.peers.size >= SCALE_CONFIG.maxRoomPlayers) {
+          try { conn.send({ t: 'room_full', msg: `Room is full (${SCALE_CONFIG.maxRoomPlayers} max).` }); } catch {}
+          setTimeout(() => { try { conn.close(); } catch {} }, 120);
+          return;
+        }
         this.connections.set(conn.peer, conn);
       });
       conn.on('data', (msg) => {
-        if (!msg || typeof msg !== 'object') return;
+        if (!msg || typeof msg !== 'object' || typeof msg.t !== 'string') return;
         if (msg.t === 'join') {
-          this.peers.set(conn.peer, { id: conn.peer, name: String(msg.name || 'PLAYER').slice(0, 16), skin: msg.skin || 'ember', isHost: false });
+          if (this.peers.size >= SCALE_CONFIG.maxRoomPlayers && !this.peers.has(conn.peer)) {
+            try { conn.send({ t: 'room_full', msg: `Room is full (${SCALE_CONFIG.maxRoomPlayers} max).` }); } catch {}
+            setTimeout(() => { try { conn.close(); } catch {} }, 120);
+            return;
+          }
+          this.peers.set(conn.peer, {
+            id: conn.peer,
+            name: String(msg.name || 'PLAYER').replace(/[<>]/g, '').slice(0, 16) || 'PLAYER',
+            skin: String(msg.skin || 'bhai').slice(0, 16),
+            isHost: false,
+          });
           this.broadcast({ t: 'roster', list: this.getRoster() });
           this.cb.onRoster?.(this.getRoster());
           return;
@@ -112,7 +134,13 @@ export class NetManager {
       });
 
       conn.on('data', (msg) => {
-        if (!msg || typeof msg !== 'object') return;
+        if (!msg || typeof msg !== 'object' || typeof msg.t !== 'string') return;
+        if (msg.t === 'room_full') {
+          const reason = msg.msg || 'Room is full.';
+          this.leave(true);
+          this.cb.onError?.(reason);
+          return;
+        }
         if (msg.t === 'roster') {
           this.peers.clear();
           for (const p of msg.list || []) this.peers.set(p.id, p);

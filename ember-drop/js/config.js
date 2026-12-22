@@ -11,6 +11,23 @@ export const CROUCH_HEIGHT = 1.24;
 export const GRAVITY = 26;
 export const WATER_LEVEL = -0.5;
 
+// Centralized scalability knobs (tune map size, room capacity & network budgets in one place)
+export const SCALE_CONFIG = {
+  spatialCellSize: 32,
+  maxRoomPlayers: MAX_PLAYERS,
+  poseSendInterval: 0.065,     // ~15 Hz per client (only when moving/changing state)
+  poseHeartbeatInterval: 0.45, // keepalive when standing still
+  hostSnapInterval: 0.067,     // ~15 Hz batched O(N) state broadcast instead of O(N^2) relays
+  maxDamagePerHit: 400,        // basic anti-tamper clamp on relayed hit packets
+  lootCullDistMobile: 115,
+  lootCullDistDesktop: 175,
+  remoteAnimNearDistSq: 8100,  // 90m^2 full-rate anim
+  particlePoolMobile: 24,
+  particlePoolDesktop: 56,
+  tracerPoolMobile: 16,
+  tracerPoolDesktop: 32,
+};
+
 export const SKINS = [
   { id: 'bhai', name: 'BHAI', model: 'human', primary: '#4a2212', secondary: '#1c0c06', accent: '#d4af37', visor: '#7a1814' },
   { id: 'urban', name: 'Urban Ops', primary: '#3d4552', secondary: '#1c2026', accent: '#d97706', visor: '#0a0f18' },
