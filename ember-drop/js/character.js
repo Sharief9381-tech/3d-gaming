@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { clone as cloneSkinned } from 'three/addons/utils/SkeletonUtils.js';
-import { SKINS, WEAPONS } from './config.js?v=11';
+import { SKINS, WEAPONS } from './config.js?v=12';
 
 // Real human avatar with face, skin, hair, eyes & casual clothes (official Three.js repo, 1.8 MB!)
 const HUMAN_GLB_URLS = [
