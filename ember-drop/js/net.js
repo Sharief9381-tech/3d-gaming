@@ -1,4 +1,4 @@
-import { SCALE_CONFIG } from './config.js?v=11';
+import { SCALE_CONFIG } from './config.js?v=12';
 
 const ROOM_PREFIX = 'emberdrop-v1-';
 
