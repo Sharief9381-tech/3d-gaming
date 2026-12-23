@@ -26,6 +26,8 @@ export const SCALE_CONFIG = {
   particlePoolDesktop: 56,
   tracerPoolMobile: 16,
   tracerPoolDesktop: 32,
+  soloBotCountMobile: 11,      // 12 total (player + 11 pro bots) for smooth mobile FPS
+  soloBotCountDesktop: 19,     // 20 total (player + 19 pro bots) full battle royale lobby
 };
 
 export const SKINS = [
