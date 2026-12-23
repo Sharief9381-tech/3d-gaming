@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { WORLD_SIZE, HALF_WORLD, POIS, SCALE_CONFIG } from './config.js?v=11';
+import { WORLD_SIZE, HALF_WORLD, POIS, SCALE_CONFIG } from './config.js?v=12';
 import { createTextures, createSignTexture } from './textures.js?v=17';
 import { latLonToWorld, loadRealMapTiles, fetchBengaluruOSMData } from './geo.js?v=17';
 
@@ -898,7 +898,9 @@ export class World {
 
     // Elevated MG Road viaduct oriented slightly West-East matching real MG Road bearing
     const deck = this.addSolidBox(mx - 40, 7.6, mz, 145, 1.5, 7.2, deckMat, { noCollide: true });
-    for (let x = mx - 102; x <= mx + 24; x += 22) {
+    deck.receiveShadow = true;
+
+    for (let x = mx - 104; x <= mx + 24; x += 22) {
       this.addSolidBox(x, 0, mz, 2.4, 7.8, 2.4, pierMat, { roughness: 0.85 });
     }
 
