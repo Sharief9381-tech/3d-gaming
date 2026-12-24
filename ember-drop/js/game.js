@@ -4,15 +4,15 @@ import {
   SKINS, WEAPONS, POIS, ZONE_PHASES, BOT_NAMES, MAX_PLAYERS,
   PLAYER_MAX_HP, PLAYER_MAX_ARMOR, PLAYER_RADIUS, PLAYER_HEIGHT,
   CROUCH_HEIGHT, GRAVITY, HALF_WORLD, SCALE_CONFIG,
-} from './config.js?v=11';
+} from './config.js?v=12';
 import { latLonToWorld } from './geo.js';
 import { sound } from './audio.js';
 import {
   createCharacterMesh, setCharacterSkin, setCharacterWeapon,
   animateCharacter, triggerHitFlash, preloadRealSoldier,
-} from './character.js?v=17';
-import { World, getTerrainHeight, getNearestPOI } from './world.js?v=18';
-import { NetManager, quantize } from './net.js?v=19';
+} from './character.js?v=18';
+import { World, getTerrainHeight, getNearestPOI } from './world.js?v=19';
+import { NetManager, quantize } from './net.js?v=20';
 
 const $ = (id) => document.getElementById(id);
 
@@ -238,6 +238,9 @@ class EmberDropGame {
     this._v5 = new THREE.Vector3();
     this._v6 = new THREE.Vector3();
     this._camDir = new THREE.Vector3();
+    this._botOrigin = new THREE.Vector3();
+    this._botAim = new THREE.Vector3();
+    this._botDir = new THREE.Vector3();
 
     // Multiplayer
     this.net = new NetManager({
@@ -791,8 +794,8 @@ class EmberDropGame {
       vel: new THREE.Vector3(),
       yaw: Math.random() * Math.PI * 2,
       targetYaw: 0,
-      hp: isBot ? 100 : PLAYER_MAX_HP,
-      maxHp: isBot ? 100 : PLAYER_MAX_HP,
+      hp: PLAYER_MAX_HP,
+      maxHp: PLAYER_MAX_HP,
       armor: 0,
       helmetLv: 0,
       vestLv: 0,
@@ -803,23 +806,40 @@ class EmberDropGame {
       grounded: false,
       slots: [starterAR, null, starterPistol],
       activeSlot: 0,
-      medkits: isBot ? 0 : 2,
-      gloo: isBot ? 1 : 3,
+      medkits: 2,
+      gloo: 3,
       fireCd: 0,
       reloadTimer: 0,
       reloadTotal: 0,
       healTimer: 0,
       muzzleTimer: 0,
       kills: 0,
-      // AI state
-      aiDropAt: 0.12 + Math.random() * 0.72,
+      // Pro AI state (matches real player capabilities)
+      aiDropAt: 0.1 + Math.random() * 0.76,
+      aiDropTarget: new THREE.Vector3(
+        (POIS[Math.floor(Math.random() * POIS.length)]?.x || 0) + (Math.random() - 0.5) * 48,
+        0,
+        (POIS[Math.floor(Math.random() * POIS.length)]?.z || 0) + (Math.random() - 0.5) * 48
+      ),
       aiTargetId: null,
       aiGoal: new THREE.Vector3(),
+      aiLootGoal: new THREE.Vector3(),
+      aiHasLootGoal: false,
       aiDecisionTimer: 0,
       aiStrafeDir: Math.random() > 0.5 ? 1 : -1,
-      aiStrafeTimer: 0,
-      aiSkill: 0.45 + Math.random() * 0.45,
+      aiStrafeTimer: 0.4 + Math.random() * 0.6,
+      aiSkill: 0.82 + Math.random() * 0.16,
       aiGlooCd: 0,
+      aiJumpCd: 0.8 + Math.random() * 1.4,
+      aiCrouchTimer: 0,
+      aiBurstLeft: 0,
+      aiBurstPause: 0,
+      aiReactionTimer: 0,
+      aiLastHp: PLAYER_MAX_HP,
+      aiStuckTimer: 0,
+      aiLastPos: new THREE.Vector3(x, y, z),
+      aiLastTargetPos: new THREE.Vector3(),
+      aiLastTargetId: null,
     };
 
     if (actor.slots[actor.activeSlot]) {
@@ -906,7 +926,7 @@ class EmberDropGame {
         });
       }
     } else {
-      // Solo practice / free roam (NO bots!)
+      // Solo Battle Royale with player-parity Pro Bots (online rooms stay friends-only!)
       this.createActor({
         id: 'local',
         name: this.playerName,
@@ -916,6 +936,23 @@ class EmberDropGame {
         y: 78,
         z: this.plane.startZ,
       });
+
+      const botCount = this.isTouch ? SCALE_CONFIG.soloBotCountMobile : SCALE_CONFIG.soloBotCountDesktop;
+      const shuffledNames = [...BOT_NAMES].sort(() => Math.random() - 0.5);
+      for (let i = 0; i < botCount; i++) {
+        const skin = SKINS[Math.floor(Math.random() * SKINS.length)].id;
+        this.createActor({
+          id: `bot-${i + 1}`,
+          name: shuffledNames[i % shuffledNames.length],
+          skin,
+          isBot: true,
+          isMe: false,
+          isRemote: false,
+          x: this.plane.startX,
+          y: 78,
+          z: this.plane.startZ,
+        });
+      }
     }
 
     this.spawnInitialLoot();
@@ -1287,7 +1324,9 @@ class EmberDropGame {
     }
 
     const muzzlePos = new THREE.Vector3(shooter.pos.x, shooter.pos.y + (shooter.crouch ? 0.92 : 1.25), shooter.pos.z);
-    const spread = shooter.isMe ? (this.ads ? def.adsSpread : def.spread) : def.spread * (1.25 - shooter.aiSkill * 0.5);
+    const spread = shooter.isMe
+      ? (this.ads ? def.adsSpread : def.spread)
+      : THREE.MathUtils.lerp(def.spread, def.adsSpread, Math.min(1, shooter.aiSkill * 0.88));
 
     for (let p = 0; p < def.pellets; p++) {
       const sd = dir.clone();
@@ -1375,6 +1414,10 @@ class EmberDropGame {
     if (!victim.inPlane) {
       this.addLootItem(victim.pos.x + 0.6, victim.pos.z, 'medkit', '', 1);
       this.addLootItem(victim.pos.x - 0.6, victim.pos.z, 'gloo', '', 2);
+      const bestSlot = victim.slots[0] || victim.slots[1];
+      if (bestSlot) {
+        this.addLootItem(victim.pos.x, victim.pos.z + 0.7, 'weapon', bestSlot.weaponId, 1);
+      }
     }
 
     const killerName = attacker ? attacker.name : (weaponName === 'ZONE' ? 'SAFE ZONE' : 'ELIMINATED');
@@ -1512,7 +1555,7 @@ class EmberDropGame {
     const heading = Math.atan2(-(this.plane.endX - this.plane.startX), -(this.plane.endZ - this.plane.startZ));
     this.world.planeGroup.rotation.y = heading;
 
-    // Auto-drop bots at their planned moment
+    // Auto-drop bots at their planned moment toward real Bengaluru POIs
     const isAuth = !this.net.isOnline || this.net.isHost;
     if (isAuth) {
       for (const a of this.actors.values()) {
@@ -1521,7 +1564,7 @@ class EmberDropGame {
           a.dropping = true;
           a.mesh.visible = true;
           a.pos.set(px + (Math.random() - 0.5) * 6, py - 2, pz + (Math.random() - 0.5) * 6);
-          a.vel.set((Math.random() - 0.5) * 14, -7, (Math.random() - 0.5) * 14);
+          a.vel.set(0, -18, 0);
         }
       }
     }
@@ -1810,6 +1853,107 @@ class EmberDropGame {
     ui.crosshair.classList.toggle('hidden', scoped);
   }
 
+  _botWeaponScore(weaponId, dist) {
+    if (dist < 16) {
+      if (weaponId === 'shotgun') return 5;
+      if (weaponId === 'smg') return 4;
+      if (weaponId === 'ar') return 3;
+      if (weaponId === 'pistol') return 2;
+      return 1;
+    }
+    if (dist > 65) {
+      if (weaponId === 'sniper') return 5;
+      if (weaponId === 'ar') return 4;
+      if (weaponId === 'smg') return 2;
+      if (weaponId === 'pistol') return 1;
+      return 0;
+    }
+    if (weaponId === 'ar') return 5;
+    if (weaponId === 'smg') return 3.5;
+    if (weaponId === 'sniper') return 3;
+    if (weaponId === 'pistol') return 1.5;
+    return 1;
+  }
+
+  _botSelectBestSlot(bot, dist) {
+    let bestIdx = bot.activeSlot;
+    let bestScore = -1;
+    for (let i = 0; i < bot.slots.length; i++) {
+      const s = bot.slots[i];
+      if (!s || (s.mag <= 0 && s.reserve <= 0)) continue;
+      const sc = this._botWeaponScore(s.weaponId, dist);
+      if (sc > bestScore) {
+        bestScore = sc;
+        bestIdx = i;
+      }
+    }
+    if (bestIdx !== bot.activeSlot && bot.slots[bestIdx]) {
+      bot.activeSlot = bestIdx;
+      bot.reloadTimer = 0;
+      setCharacterWeapon(bot.mesh, bot.slots[bestIdx].weaponId);
+    }
+  }
+
+  _botPickupNearbyLoot(bot) {
+    for (let i = this.loot.length - 1; i >= 0; i--) {
+      const item = this.loot[i];
+      const dx = item.x - bot.pos.x;
+      const dz = item.z - bot.pos.z;
+      if (dx * dx + dz * dz > 6.25) continue; // 2.5m pickup radius
+
+      if (item.kind === 'medkit' && bot.medkits < 8) {
+        bot.medkits++;
+        this.removeLoot(item);
+        return;
+      }
+      if (item.kind === 'gloo' && bot.gloo < 10) {
+        bot.gloo = Math.min(10, bot.gloo + item.value);
+        this.removeLoot(item);
+        return;
+      }
+      if (item.kind === 'vest' && item.value > bot.vestLv) {
+        bot.vestLv = item.value;
+        bot.armor = Math.min(PLAYER_MAX_ARMOR, 35 * item.value);
+        this.removeLoot(item);
+        return;
+      }
+      if (item.kind === 'helmet' && item.value > bot.helmetLv) {
+        bot.helmetLv = item.value;
+        this.removeLoot(item);
+        return;
+      }
+      if (item.kind === 'weapon') {
+        const def = WEAPONS[item.weaponId];
+        if (!def) continue;
+        const alreadyHas = bot.slots.some((s) => s && s.weaponId === def.id);
+        if (!bot.slots[0] || !bot.slots[1]) {
+          const idx = !bot.slots[0] ? 0 : 1;
+          bot.slots[idx] = { weaponId: def.id, mag: def.magSize, reserve: def.reserveStart };
+          this.removeLoot(item);
+          return;
+        }
+        if (!alreadyHas && (def.id === 'sniper' || def.id === 'shotgun' || def.id === 'smg' || def.id === 'ar')) {
+          // Upgrade secondary slot for versatile close + mid/long loadout
+          bot.slots[1] = { weaponId: def.id, mag: def.magSize, reserve: def.reserveStart };
+          this.removeLoot(item);
+          return;
+        }
+      }
+    }
+  }
+
+  _botPlaceGloo(bot, aimYaw) {
+    if (bot.gloo <= 0 || bot.aiGlooCd > 0) return false;
+    bot.gloo--;
+    bot.aiGlooCd = 2.8;
+    const gx = bot.pos.x + (-Math.sin(aimYaw)) * 3.6;
+    const gz = bot.pos.z + (-Math.cos(aimYaw)) * 3.6;
+    this.world.spawnGlooWall(gx, gz, aimYaw);
+    this.spawnBurst(this._botAim.set(gx, getTerrainHeight(gx, gz) + 1.2, gz), 0x45d7ff, 8);
+    if (this.net.isHost) this.net.broadcast({ t: 'gloo', x: gx, z: gz, yaw: aimYaw });
+    return true;
+  }
+
   updateBots(dt) {
     if (this.net.isOnline && !this.net.isHost) return;
     const z = this.zone;
@@ -1818,125 +1962,369 @@ class EmberDropGame {
       if (!bot.isBot || !bot.alive || bot.inPlane) continue;
 
       if (bot.dropping) {
-        bot.pos.x += bot.vel.x * dt;
-        bot.pos.y -= 13 * dt;
-        bot.pos.z += bot.vel.z * dt;
+        const dx = bot.aiDropTarget.x - bot.pos.x;
+        const dz = bot.aiDropTarget.z - bot.pos.z;
+        const dGoal = Math.hypot(dx, dz);
+        if (dGoal > 3) {
+          bot.pos.x += (dx / dGoal) * 28 * dt;
+          bot.pos.z += (dz / dGoal) * 28 * dt;
+          bot.yaw = Math.atan2(-dx, -dz);
+        }
+        bot.pos.y -= 18 * dt;
         const gy = getTerrainHeight(bot.pos.x, bot.pos.z);
         if (bot.pos.y <= gy) {
           bot.pos.y = gy;
           bot.dropping = false;
           bot.grounded = true;
           bot.vel.set(0, 0, 0);
+          bot.aiLastPos.copy(bot.pos);
           this.world.resolveMovement(bot.pos, PLAYER_RADIUS, PLAYER_HEIGHT);
         }
         bot.mesh.position.copy(bot.pos);
+        bot.mesh.rotation.y = bot.yaw;
         animateCharacter(bot.mesh, dt, { dropping: true, grounded: false });
         continue;
       }
 
+      // Cooldowns & muzzle flash
       bot.fireCd = Math.max(0, bot.fireCd - dt);
       bot.aiGlooCd = Math.max(0, bot.aiGlooCd - dt);
+      bot.aiJumpCd = Math.max(0, bot.aiJumpCd - dt);
+      bot.aiBurstPause = Math.max(0, bot.aiBurstPause - dt);
+      bot.aiReactionTimer = Math.max(0, bot.aiReactionTimer - dt);
+      if (bot.aiCrouchTimer > 0) {
+        bot.aiCrouchTimer -= dt;
+        if (bot.aiCrouchTimer <= 0 && bot.healTimer <= 0) bot.crouch = false;
+      }
       if (bot.muzzleTimer > 0) {
         bot.muzzleTimer -= dt;
         if (bot.muzzleTimer <= 0) bot.mesh.userData.muzzleFlash.visible = false;
       }
 
-      // Decision tick: find nearest visible enemy & move toward safe zone
+      // Detect newly taken damage -> react like a pro player with instant re-target & gloo cover!
+      const tookDamage = bot.hp < bot.aiLastHp - 0.5;
+      bot.aiLastHp = bot.hp;
+      if (tookDamage) {
+        bot.aiDecisionTimer = 0;
+        bot.aiHasLootGoal = false;
+      }
+
+      // Real reload progress (same timing & mag/reserve rules as human players)
+      if (bot.reloadTimer > 0) {
+        bot.reloadTimer -= dt;
+        if (bot.reloadTimer <= 0) {
+          const slot = this.getActiveWeapon(bot);
+          if (slot) {
+            const def = WEAPONS[slot.weaponId];
+            const take = Math.min(def.magSize - slot.mag, slot.reserve);
+            slot.mag += take;
+            slot.reserve -= take;
+          }
+        }
+      }
+
+      // Real medkit channel (2.6s -> +95 HP, same as human players!)
+      if (bot.healTimer > 0) {
+        bot.healTimer -= dt;
+        bot.crouch = true;
+        if (bot.healTimer <= 0) {
+          bot.medkits = Math.max(0, bot.medkits - 1);
+          bot.hp = Math.min(bot.maxHp, bot.hp + 95);
+          bot.aiLastHp = bot.hp;
+          bot.crouch = false;
+        }
+      }
+
+      // Auto-loot nearby weapons, armor, helmets, medkits, gloo walls
+      this._botPickupNearbyLoot(bot);
+
+      // Decision tick: acquire threats, loot needs & zone rotation
       bot.aiDecisionTimer -= dt;
       let target = bot.aiTargetId ? this.actors.get(bot.aiTargetId) : null;
-      if (!target || !target.alive || target.inPlane || target.dropping) target = null;
+      if (!target || !target.alive || target.inPlane || target.dropping) {
+        target = null;
+        bot.aiTargetId = null;
+      }
 
       if (bot.aiDecisionTimer <= 0) {
-        bot.aiDecisionTimer = 0.65 + Math.random() * 0.5;
+        bot.aiDecisionTimer = 0.36 + Math.random() * 0.24;
+
         let best = null;
-        let bestD = 140;
+        let bestD = 165;
         for (const other of this.actors.values()) {
           if (!other.alive || other.inPlane || other.dropping || other.id === bot.id) continue;
           const d = bot.pos.distanceTo(other.pos);
           if (d < bestD) { bestD = d; best = other; }
         }
+        if (best && best.id !== bot.aiTargetId) {
+          bot.aiReactionTimer = 0.14 + (1 - bot.aiSkill) * 0.32;
+          bot.aiLastTargetId = best.id;
+          bot.aiLastTargetPos.copy(best.pos);
+        }
         bot.aiTargetId = best ? best.id : null;
         target = best;
 
-        // Zone pull goal
-        const dToZone = Math.hypot(bot.pos.x - z.nextCx, bot.pos.z - z.nextCz);
-        if (dToZone > Math.max(8, z.nextRadius * 0.85)) {
-          const ang = Math.atan2(z.nextCz - bot.pos.z, z.nextCx - bot.pos.x) + (Math.random() - 0.5) * 0.5;
-          bot.aiGoal.set(bot.pos.x + Math.cos(ang) * 28, 0, bot.pos.z + Math.sin(ang) * 28);
+        // Zone survival goal
+        const dToNext = Math.hypot(bot.pos.x - z.nextCx, bot.pos.z - z.nextCz);
+        const outsideCurrent = Math.hypot(bot.pos.x - z.cx, bot.pos.z - z.cz) > Math.max(12, z.currentRadius - 10);
+        if (outsideCurrent || dToNext > Math.max(10, z.nextRadius * 0.85)) {
+          const ang = Math.atan2(z.nextCz - bot.pos.z, z.nextCx - bot.pos.x) + (Math.random() - 0.5) * 0.35;
+          bot.aiGoal.set(bot.pos.x + Math.cos(ang) * 32, 0, bot.pos.z + Math.sin(ang) * 32);
         } else {
           const ang = Math.random() * Math.PI * 2;
-          bot.aiGoal.set(z.nextCx + Math.cos(ang) * Math.random() * z.nextRadius * 0.7, 0, z.nextCz + Math.sin(ang) * Math.random() * z.nextRadius * 0.7);
+          const rr = Math.random() * Math.max(10, z.nextRadius * 0.7);
+          bot.aiGoal.set(z.nextCx + Math.cos(ang) * rr, 0, z.nextCz + Math.sin(ang) * rr);
+        }
+
+        // Actively seek nearby loot when missing armor/utility/secondary gun
+        bot.aiHasLootGoal = false;
+        const needsLoot = !bot.slots[1] || bot.vestLv < 2 || bot.helmetLv < 2 || bot.medkits < 2 || bot.gloo < 3;
+        if (!outsideCurrent && needsLoot && (!target || bestD > 32)) {
+          let bestLootD = 42;
+          let chosen = null;
+          for (let i = 0; i < this.loot.length; i++) {
+            const it = this.loot[i];
+            const wanted =
+              (it.kind === 'vest' && it.value > bot.vestLv) ||
+              (it.kind === 'helmet' && it.value > bot.helmetLv) ||
+              (it.kind === 'medkit' && bot.medkits < 4) ||
+              (it.kind === 'gloo' && bot.gloo < 6) ||
+              (it.kind === 'weapon' && !bot.slots[1]);
+            if (!wanted) continue;
+            const d = Math.hypot(it.x - bot.pos.x, it.z - bot.pos.z);
+            if (d < bestLootD) { bestLootD = d; chosen = it; }
+          }
+          if (chosen) {
+            bot.aiLootGoal.set(chosen.x, 0, chosen.z);
+            bot.aiHasLootGoal = true;
+          }
         }
       }
 
-      // Bot heals rarely if very low & safe (no instant full-HP tanking!)
-      if (bot.hp < 40 && bot.medkits > 0 && (!target || bot.pos.distanceTo(target.pos) > 40)) {
-        bot.medkits--;
-        bot.hp = Math.min(bot.maxHp, bot.hp + 45);
+      // Track target movement for lead aiming
+      let targetVx = 0;
+      let targetVz = 0;
+      if (target) {
+        if (bot.aiLastTargetId === target.id && dt > 0.001) {
+          targetVx = Math.max(-14, Math.min(14, (target.pos.x - bot.aiLastTargetPos.x) / dt));
+          targetVz = Math.max(-14, Math.min(14, (target.pos.z - bot.aiLastTargetPos.z) / dt));
+        } else {
+          bot.aiLastTargetId = target.id;
+        }
+        bot.aiLastTargetPos.copy(target.pos);
       }
 
+      let moveX = 0;
+      let moveZ = 0;
       let moveSpeed = 0;
-      const distToGoal = Math.hypot(bot.aiGoal.x - bot.pos.x, bot.aiGoal.z - bot.pos.z);
+      let sprinting = false;
+      const distToZone = Math.hypot(bot.pos.x - z.cx, bot.pos.z - z.cz);
+      const mustRotateZone = distToZone > Math.max(12, z.currentRadius - 6);
 
       if (target) {
         const dx = target.pos.x - bot.pos.x;
         const dz = target.pos.z - bot.pos.z;
         const dist = Math.hypot(dx, dz);
-        bot.yaw = Math.atan2(-dx, -dz);
+        const targetYaw = Math.atan2(-dx, -dz);
+        bot.yaw = targetYaw;
 
-        // Tactical Gloo Wall when low HP!
-        if (bot.hp < 95 && bot.gloo > 0 && bot.aiGlooCd <= 0 && dist < 38) {
-          bot.gloo--;
-          bot.aiGlooCd = 9;
-          const gx = bot.pos.x + (dx / Math.max(1, dist)) * 3.4;
-          const gz = bot.pos.z + (dz / Math.max(1, dist)) * 3.4;
-          this.world.spawnGlooWall(gx, gz, bot.yaw);
-          if (this.net.isHost) this.net.broadcast({ t: 'gloo', x: gx, z: gz, yaw: bot.yaw });
+        // Swap to optimal gun for engagement distance
+        if (bot.reloadTimer <= 0 && bot.healTimer <= 0) {
+          this._botSelectBestSlot(bot, dist);
         }
 
-        // Strafe in combat
+        // Reactive Gloo Wall when hit (not from zone), low HP, reloading in danger, or prepping to heal!
+        const wantsDefense = (!mustRotateZone && tookDamage && dist < 85) || (bot.hp < 130 && dist < 68) || (bot.reloadTimer > 0.3 && dist < 48);
+        if (wantsDefense && bot.gloo > 0 && bot.aiGlooCd <= 0 && dist < 85) {
+          this._botPlaceGloo(bot, targetYaw);
+        }
+
+        // Smart medkit usage (real 2.6s channel behind cover or safe distance)
+        if (bot.hp < 125 && bot.medkits > 0 && bot.healTimer <= 0 && bot.reloadTimer <= 0) {
+          const safeDist = dist > 26 || bot.aiGlooCd > 1.5;
+          if (safeDist) {
+            bot.healTimer = 2.6;
+            bot.crouch = true;
+          }
+        }
+        // Cancel heal if enemy rushes too close
+        if (bot.healTimer > 0 && dist < 11) {
+          bot.healTimer = 0;
+          bot.crouch = false;
+        }
+
+        // Pro erratic strafing + optimal range control
         bot.aiStrafeTimer -= dt;
         if (bot.aiStrafeTimer <= 0) {
-          bot.aiStrafeTimer = 0.8 + Math.random() * 1.1;
+          bot.aiStrafeTimer = 0.42 + Math.random() * 0.58;
           bot.aiStrafeDir = -bot.aiStrafeDir;
         }
-        const rx = -dz / Math.max(0.1, dist);
-        const rz = dx / Math.max(0.1, dist);
-        const adv = dist > 22 ? 0.55 : dist < 9 ? -0.4 : 0;
-        bot.pos.x += (rx * bot.aiStrafeDir * 0.8 + (dx / Math.max(0.1, dist)) * adv) * 5.6 * dt;
-        bot.pos.z += (rz * bot.aiStrafeDir * 0.8 + (dz / Math.max(0.1, dist)) * adv) * 5.6 * dt;
-        moveSpeed = 5.6;
+        const dirX = dx / Math.max(0.1, dist);
+        const dirZ = dz / Math.max(0.1, dist);
+        const rx = -dirZ;
+        const rz = dirX;
+        let adv = 0;
+        if (mustRotateZone) {
+          const zx = z.nextCx - bot.pos.x;
+          const zz = z.nextCz - bot.pos.z;
+          const zd = Math.max(0.1, Math.hypot(zx, zz));
+          moveX = zx / zd;
+          moveZ = zz / zd;
+          sprinting = true;
+          moveSpeed = 13.6;
+        } else {
+          const slot = this.getActiveWeapon(bot);
+          const prefRange = slot?.weaponId === 'shotgun' ? 8 : slot?.weaponId === 'smg' ? 16 : slot?.weaponId === 'sniper' ? 58 : 28;
+          if (dist > prefRange + 7) adv = 0.65;
+          else if (dist < prefRange - 6) adv = -0.55;
+          moveX = rx * bot.aiStrafeDir * 0.92 + dirX * adv;
+          moveZ = rz * bot.aiStrafeDir * 0.92 + dirZ * adv;
+          const ml = Math.hypot(moveX, moveZ) || 1;
+          moveX /= ml;
+          moveZ /= ml;
+          if (bot.healTimer > 0) moveSpeed = 3.8;
+          else if (bot.crouch) moveSpeed = 5.2;
+          else if (dist > 45 && bot.reloadTimer <= 0) { moveSpeed = 9.8; sprinting = true; }
+          else moveSpeed = bot.reloadTimer > 0 ? 8.6 : 7.4;
+        }
 
-        // Fire burst if line-of-sight is clear
-        if (bot.fireCd <= 0 && dist < 68) {
-          const origin = new THREE.Vector3(bot.pos.x, bot.pos.y + 1.35, bot.pos.z);
-          const aim = new THREE.Vector3(target.pos.x, target.pos.y + 1.15, target.pos.z);
-          const dir = aim.sub(origin).normalize();
-          const los = this.world.raycastColliders(origin, dir, dist - 0.5);
-          if (!los.hit) {
-            const wId = bot.slots[0]?.weaponId || 'ar';
-            bot.fireCd = (1 / WEAPONS[wId].fireRate) * (2.6 - bot.aiSkill * 1.1);
-            this.fireWeapon(bot, origin, dir, wId, false);
-            if (this.net.isHost) {
-              this.net.broadcast({
-                t: 'shoot', id: bot.id,
-                ox: origin.x, oy: origin.y, oz: origin.z,
-                dx: dir.x, dy: dir.y, dz: dir.z, w: wId,
-              });
+        // Jump-strafe in close/mid fights (same jump velocity as players!)
+        if (bot.grounded && bot.healTimer <= 0 && bot.aiJumpCd <= 0 && dist < 34 && Math.random() < 0.08) {
+          bot.vel.y = 9.4;
+          bot.grounded = false;
+          bot.crouch = false;
+          bot.aiJumpCd = 1.6 + Math.random() * 1.8;
+        }
+
+        // Crouch-peek at mid/long range to shrink hitbox & mimic real players
+        if (!bot.crouch && bot.grounded && bot.healTimer <= 0 && dist > 26 && bot.aiCrouchTimer <= 0 && Math.random() < 0.025) {
+          bot.crouch = true;
+          bot.aiCrouchTimer = 0.8 + Math.random() * 0.9;
+        }
+
+        // Fire with real magazine, reload, fireRate & target-lead aiming!
+        const activeSlot = this.getActiveWeapon(bot);
+        if (activeSlot && bot.healTimer <= 0 && bot.reloadTimer <= 0) {
+          if (activeSlot.mag <= 0) {
+            if (activeSlot.reserve > 0) {
+              const def = WEAPONS[activeSlot.weaponId];
+              bot.reloadTimer = def.reloadTime;
+              bot.reloadTotal = def.reloadTime;
+              if (bot.gloo > 0 && bot.aiGlooCd <= 0 && dist < 50) {
+                this._botPlaceGloo(bot, targetYaw);
+              }
+            } else {
+              this._botSelectBestSlot(bot, dist);
+            }
+          } else if (
+            bot.fireCd <= 0 &&
+            bot.aiBurstPause <= 0 &&
+            bot.aiReactionTimer <= 0 &&
+            dist < WEAPONS[activeSlot.weaponId].range
+          ) {
+            const def = WEAPONS[activeSlot.weaponId];
+            this._botOrigin.set(bot.pos.x, bot.pos.y + (bot.crouch ? 0.98 : 1.38), bot.pos.z);
+
+            // Lead target slightly + aim for head on skilled bursts
+            const leadT = Math.min(0.22, dist / 240);
+            const headshotChance = 0.2 + Math.max(0, bot.aiSkill - 0.78) * 0.85;
+            const aimHead = Math.random() < headshotChance;
+            const aimH = target.crouch ? (aimHead ? 1.05 : 0.78) : (aimHead ? 1.52 : 1.15);
+            this._botAim.set(
+              target.pos.x + targetVx * leadT * bot.aiSkill,
+              target.pos.y + aimH,
+              target.pos.z + targetVz * leadT * bot.aiSkill
+            );
+            this._botDir.copy(this._botAim).sub(this._botOrigin).normalize();
+
+            const los = this.world.raycastColliders(this._botOrigin, this._botDir, Math.max(0.5, dist - 0.6));
+            if (!los.hit) {
+              activeSlot.mag--;
+              bot.fireCd = (1 / def.fireRate) * (1.28 - bot.aiSkill * 0.26);
+              if (def.auto) {
+                if (bot.aiBurstLeft <= 0) bot.aiBurstLeft = 4 + Math.floor(Math.random() * 5);
+                bot.aiBurstLeft--;
+                if (bot.aiBurstLeft <= 0) bot.aiBurstPause = 0.16 + Math.random() * 0.24;
+              }
+              this.fireWeapon(bot, this._botOrigin, this._botDir, activeSlot.weaponId, false);
+              if (this.net.isHost) {
+                this.net.broadcast({
+                  t: 'shoot', id: bot.id,
+                  ox: this._botOrigin.x, oy: this._botOrigin.y, oz: this._botOrigin.z,
+                  dx: this._botDir.x, dy: this._botDir.y, dz: this._botDir.z, w: activeSlot.weaponId,
+                });
+              }
             }
           }
         }
-      } else if (distToGoal > 3) {
-        const dx = bot.aiGoal.x - bot.pos.x;
-        const dz = bot.aiGoal.z - bot.pos.z;
-        bot.yaw = Math.atan2(-dx, -dz);
-        bot.pos.x += (dx / distToGoal) * 9.5 * dt;
-        bot.pos.z += (dz / distToGoal) * 9.5 * dt;
-        moveSpeed = 9.5;
+      } else {
+        // Out of combat: heal if wounded, reload empty guns, loot & sprint into zone
+        if (bot.hp < 155 && bot.medkits > 0 && bot.healTimer <= 0 && bot.reloadTimer <= 0) {
+          bot.healTimer = 2.6;
+          bot.crouch = true;
+        }
+        const activeSlot = this.getActiveWeapon(bot);
+        if (activeSlot && activeSlot.mag < WEAPONS[activeSlot.weaponId].magSize && activeSlot.reserve > 0 && bot.reloadTimer <= 0 && bot.healTimer <= 0) {
+          bot.reloadTimer = WEAPONS[activeSlot.weaponId].reloadTime;
+        }
+        const goal = bot.aiHasLootGoal ? bot.aiLootGoal : bot.aiGoal;
+        const dx = goal.x - bot.pos.x;
+        const dz = goal.z - bot.pos.z;
+        const distToGoal = Math.hypot(dx, dz);
+        if (distToGoal > 2.5) {
+          moveX = dx / distToGoal;
+          moveZ = dz / distToGoal;
+          bot.yaw = Math.atan2(-dx, -dz);
+          if (bot.healTimer > 0) {
+            moveSpeed = 3.8;
+          } else {
+            sprinting = true;
+            moveSpeed = 13.6;
+          }
+        }
       }
 
-      bot.pos.y = getTerrainHeight(bot.pos.x, bot.pos.z);
-      this.world.resolveMovement(bot.pos, PLAYER_RADIUS, PLAYER_HEIGHT);
+      // Apply horizontal movement
+      bot.pos.x += moveX * moveSpeed * dt;
+      bot.pos.z += moveZ * moveSpeed * dt;
+
+      // Gravity & terrain grounding (exact same physics as human player!)
+      if (!bot.grounded || bot.vel.y > 0) {
+        bot.vel.y -= GRAVITY * dt;
+        bot.pos.y += bot.vel.y * dt;
+      }
+      const gy = getTerrainHeight(bot.pos.x, bot.pos.z);
+      if (bot.pos.y <= gy) {
+        bot.pos.y = gy;
+        bot.vel.y = 0;
+        bot.grounded = true;
+      } else if (bot.pos.y > gy + 0.08) {
+        bot.grounded = false;
+      }
+
+      this.world.resolveMovement(bot.pos, PLAYER_RADIUS, bot.crouch ? CROUCH_HEIGHT : PLAYER_HEIGHT);
+
+      // Unstick detection: jump & change direction if blocked by a building/tree
+      if (moveSpeed > 4) {
+        bot.aiStuckTimer += dt;
+        if (bot.aiStuckTimer >= 0.45) {
+          const moved = Math.hypot(bot.pos.x - bot.aiLastPos.x, bot.pos.z - bot.aiLastPos.z);
+          if (moved < 0.7) {
+            if (bot.grounded && bot.aiJumpCd <= 0) {
+              bot.vel.y = 9.4;
+              bot.grounded = false;
+              bot.aiJumpCd = 1.4;
+            }
+            bot.aiStrafeDir = -bot.aiStrafeDir;
+            const randAng = Math.random() * Math.PI * 2;
+            bot.aiGoal.set(bot.pos.x + Math.cos(randAng) * 24, 0, bot.pos.z + Math.sin(randAng) * 24);
+            bot.aiHasLootGoal = false;
+          }
+          bot.aiLastPos.copy(bot.pos);
+          bot.aiStuckTimer = 0;
+        }
+      }
+
       bot.mesh.position.copy(bot.pos);
       bot.mesh.rotation.y = bot.yaw;
       const dxCam = bot.pos.x - this.camera.position.x;
@@ -1945,10 +2333,12 @@ class EmberDropGame {
       if (!farBot || (this.frameCount & 3) === 0) {
         animateCharacter(bot.mesh, farBot ? dt * 4 : dt, {
           speed: moveSpeed,
-          sprint: moveSpeed > 8.5,
+          sprint: sprinting,
           aim: Boolean(target),
           firing: bot.muzzleTimer > 0,
-          grounded: true,
+          reloading: bot.reloadTimer > 0,
+          crouch: bot.crouch,
+          grounded: bot.grounded,
           camera: this.camera,
           hpRatio: bot.hp / (bot.maxHp || PLAYER_MAX_HP),
           showBar: !farBot,
@@ -2463,8 +2853,8 @@ class EmberDropGame {
         const actors = [];
         for (const a of this.actors.values()) {
           const aw = this.getActiveWeapon(a);
-          const srcPos = a.isMe ? a.pos : a.targetPos;
-          const srcYaw = a.isMe ? a.yaw : a.targetYaw;
+          const srcPos = (a.isMe || a.isBot) ? a.pos : a.targetPos;
+          const srcYaw = (a.isMe || a.isBot) ? a.yaw : a.targetYaw;
           actors.push({
             id: a.id,
             x: quantize(srcPos.x),
